@@ -418,6 +418,35 @@
         cursor: not-allowed;
       }
 
+      /* In-App Browser Guide Banner (FB / IG / LINE) */
+      .inapp-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        padding: max(10px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px))
+          10px max(14px, env(safe-area-inset-left, 0px));
+        background: rgba(245, 158, 11, 0.16);
+        border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fde68a;
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .inapp-banner-text {
+        flex: 1 1 220px;
+        min-width: 0;
+        overflow-wrap: break-word;
+      }
+
+      .inapp-banner-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
       /* Status Banner */
       .status-banner {
         display: flex;
@@ -1708,6 +1737,11 @@
           display: contents;
         }
 
+        body.has-videos #inAppBrowserBanner {
+          order: 0;
+          flex: 0 0 auto;
+        }
+
         body.has-videos .topbar-brand {
           order: 1;
           flex: 0 0 auto;
@@ -1948,6 +1982,21 @@
   </head>
   <body>
     <div class="app-shell">
+      <div id="inAppBrowserBanner" class="inapp-banner is-hidden" role="alert">
+        <span id="inAppBrowserText" class="inapp-banner-text"></span>
+        <div class="inapp-banner-actions">
+          <a id="openExternalBrowserBtn" class="btn btn-primary btn-sm is-hidden" href="#">
+            以 Chrome 開啟
+          </a>
+          <button id="copyPageUrlBtn" type="button" class="btn btn-secondary btn-sm">
+            複製網址
+          </button>
+          <button id="dismissInAppBtn" type="button" class="btn btn-ghost btn-sm" aria-label="關閉提醒">
+            關閉
+          </button>
+        </div>
+      </div>
+
       <header class="topbar">
         <div class="topbar-brand">
           <h1 class="brand-title">精華短片快剪工具</h1>
@@ -2508,6 +2557,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261209q" defer></script>
+    <script src="./app.js?v=20261209r" defer></script>
   </body>
 </html>

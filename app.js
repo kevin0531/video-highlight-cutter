@@ -8,6 +8,9 @@
     (typeof navigator !== 'undefined' &&
       navigator.platform === 'MacIntel' &&
       navigator.maxTouchPoints > 1);
+  const IS_ANDROID = /Android/i.test(UA);
+  const IS_IN_APP_BROWSER =
+    /FBAN|FBAV|FB_IAB|FBIOS|FB4A|Instagram|Line\/|MicroMessenger|Threads/i.test(UA);
   const IS_MOBILE =
     IS_IOS ||
     /Android|Mobile|Silk|Kindle|BlackBerry|Opera Mini|IEMobile/i.test(UA) ||
@@ -166,6 +169,80 @@
     }
     supported.push({ mimeType: '', ext: 'webm', label: 'WebM' });
     return supported;
+  }
+
+  function initInAppBrowserBanner() {
+    if (!IS_IN_APP_BROWSER || !el.inAppBrowserBanner || !el.inAppBrowserText) return;
+
+    const appName = /FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(UA)
+      ? 'Facebook'
+      : /Instagram/i.test(UA)
+        ? 'Instagram'
+        : /Line\//i.test(UA)
+          ? 'LINE'
+          : 'App';
+
+    if (IS_ANDROID && /^https?:$/i.test(window.location.protocol)) {
+      el.inAppBrowserText.textContent = `偵測到使用 ${appName} 內建瀏覽器，下載影片可能會失敗。建議點擊「以 Chrome 開啟」切至外部瀏覽器。`;
+      if (el.openExternalBrowserBtn) {
+        const scheme = window.location.protocol.replace(':', '');
+        const hostPath = `${window.location.host}${window.location.pathname}${window.location.search}${window.location.hash}`;
+        const fallback = encodeURIComponent(window.location.href);
+        el.openExternalBrowserBtn.href = `intent://${hostPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${fallback};end`;
+        el.openExternalBrowserBtn.classList.remove('is-hidden');
+      }
+    } else if (IS_IOS) {
+      el.inAppBrowserText.textContent = `偵測到使用 ${appName} 內建瀏覽器，下載與存檔可能會受限。請點選角落「⋯」或分享圖示 → 選擇「在外部瀏覽器（Safari）開啟」，或先複製網址貼到 Safari。`;
+      if (el.copyPageUrlBtn) {
+        el.copyPageUrlBtn.classList.remove('btn-secondary');
+        el.copyPageUrlBtn.classList.add('btn-primary');
+      }
+    } else {
+      el.inAppBrowserText.textContent = `偵測到使用 ${appName} 內建瀏覽器，下載影片可能會受限。建議複製網址改以系統瀏覽器開啟。`;
+    }
+
+    el.inAppBrowserBanner.classList.remove('is-hidden');
+
+    if (el.copyPageUrlBtn) {
+      el.copyPageUrlBtn.addEventListener('click', async () => {
+        const url = window.location.href;
+        let copied = false;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            await navigator.clipboard.writeText(url);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+        }
+        if (!copied) {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            copied = document.execCommand('copy');
+          } catch {
+            copied = false;
+          }
+          ta.remove();
+        }
+        if (copied) {
+          el.copyPageUrlBtn.textContent = '已複製網址 ✓';
+          setTimeout(() => {
+            if (el.copyPageUrlBtn) el.copyPageUrlBtn.textContent = '複製網址';
+          }, 2500);
+        }
+      });
+    }
+
+    if (el.dismissInAppBtn) {
+      el.dismissInAppBtn.addEventListener('click', () => {
+        el.inAppBrowserBanner.classList.add('is-hidden');
+      });
+    }
   }
 
   function initFormatBadge() {
@@ -7165,6 +7242,11 @@
 
   function cacheDom() {
     const ids = [
+      'inAppBrowserBanner',
+      'inAppBrowserText',
+      'openExternalBrowserBtn',
+      'copyPageUrlBtn',
+      'dismissInAppBtn',
       'headerClipBadge',
       'formatBadge',
       'mobileQuickAddBtn',
@@ -7331,6 +7413,7 @@
         });
       }
     }
+    initInAppBrowserBanner();
     initFormatBadge();
     updateOutputTargetUI();
     bindEvents();
