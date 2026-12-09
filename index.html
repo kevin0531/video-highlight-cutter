@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'none'; font-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none';"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; font-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none';"
     />
     <meta name="referrer" content="no-referrer" />
     <title>精華短片快剪工具</title>
@@ -1453,6 +1453,9 @@
                 <button id="pickFilesBtn" type="button" class="btn btn-secondary">
                   選取多支影片
                 </button>
+                <button id="loadDemoVideosBtn" type="button" class="btn btn-secondary">
+                  載入示範影片（3 支）
+                </button>
               </div>
               <p class="dropzone-hint">
                 支援瀏覽器可播放的 MP4、MOV、M4V、WebM 格式；Chrome / Edge 支援直接寫入同層子資料夾，其餘瀏覽器自動逐一下載並提供含子資料夾的 ZIP
@@ -1765,6 +1768,9 @@
           <div id="queueEmptyHint" class="queue-empty">
             <p>尚未加入任何影片。</p>
             <p>可拖曳多個檔案到此清單區，或點擊上方「新增影片」。</p>
+            <button id="loadDemoQueueBtn" type="button" class="btn btn-secondary btn-sm">
+              載入 3 支風景示範影片
+            </button>
           </div>
 
           <ul id="queueList" class="queue-list" role="listbox" aria-label="已載入的影片"></ul>

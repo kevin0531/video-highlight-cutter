@@ -5,6 +5,11 @@
   const MAX_AUDIO_DECODE_BYTES = 150 * 1024 * 1024;
   const ANALYSIS_CONCURRENCY = 2;
   const EXPORT_CONCURRENCY_MAX = 3;
+  const DEMO_SAMPLE_VIDEOS = [
+    { url: './samples/demo_tokyo.mp4', filename: 'demo_tokyo.mp4' },
+    { url: './samples/demo_kawaguchiko.mp4', filename: 'demo_kawaguchiko.mp4' },
+    { url: './samples/demo_kamakura_slowmo.mp4', filename: 'demo_kamakura_slowmo.mp4' },
+  ];
 
   const state = {
     videos: [],
@@ -3022,6 +3027,8 @@
     el.downloadZipBtn.disabled = exportedCount === 0 || state.isBusy;
     el.clearQueueBtn.disabled = total === 0 || state.isBusy;
     el.applyAllSecondsBtn.disabled = total === 0 || state.isBusy;
+    if (el.loadDemoVideosBtn) el.loadDemoVideosBtn.disabled = state.isBusy;
+    if (el.loadDemoQueueBtn) el.loadDemoQueueBtn.disabled = state.isBusy;
 
     for (const btn of el.presetPills.querySelectorAll('.pill-btn')) {
       const val = Number(btn.dataset.seconds);
@@ -4454,6 +4461,42 @@
     });
   }
 
+  async function loadDemoVideos() {
+    if (state.isBusy) return;
+    state.isBusy = true;
+    hideBanner();
+    updateTopBarState();
+
+    const total = DEMO_SAMPLE_VIDEOS.length;
+    let fetched = 0;
+    const demoFiles = [];
+    setProgress(true, `正在載入示範影片（0 / ${total}）...`, 0, total);
+
+    try {
+      for (const item of DEMO_SAMPLE_VIDEOS) {
+        const res = await fetch(item.url, { credentials: 'omit' });
+        if (!res.ok) {
+          throw new Error(`無法載入 ${item.filename}（HTTP ${res.status}）`);
+        }
+        const blob = await res.blob();
+        demoFiles.push(
+          new File([blob], item.filename, { type: 'video/mp4', lastModified: 0 })
+        );
+        fetched++;
+        setProgress(true, `已載入示範影片（${fetched} / ${total}）...`, fetched, total);
+      }
+    } catch (err) {
+      state.isBusy = false;
+      setProgress(false);
+      updateTopBarState();
+      showBanner(`載入示範影片失敗：${err.message}`, 'error');
+      return;
+    }
+
+    state.isBusy = false;
+    await handleSelectedFiles(demoFiles);
+  }
+
   function bindEvents() {
     el.dismissBannerBtn.addEventListener('click', hideBanner);
 
@@ -4473,6 +4516,15 @@
     el.pickFilesBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       el.fileInput.click();
+    });
+
+    el.loadDemoVideosBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      loadDemoVideos();
+    });
+
+    el.loadDemoQueueBtn.addEventListener('click', () => {
+      loadDemoVideos();
     });
 
     el.addMoreBtn.addEventListener('click', () => el.fileInput.click());
@@ -4768,6 +4820,8 @@
       'dropzone',
       'pickFolderBtn',
       'pickFilesBtn',
+      'loadDemoVideosBtn',
+      'loadDemoQueueBtn',
       'inspectorStage',
       'activeVideoName',
       'activeVideoMeta',
