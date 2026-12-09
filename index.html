@@ -1313,6 +1313,42 @@
           border-top: 1px solid var(--border-subtle);
         }
       }
+
+      @media (max-width: 720px) {
+        .topbar {
+          padding: 10px 12px;
+          gap: 10px;
+        }
+
+        .stage-pane {
+          padding: 12px 12px 18px;
+        }
+
+        .empty-stage {
+          min-height: 280px;
+        }
+
+        .dropzone {
+          padding: 28px 18px;
+        }
+
+        .dropzone-actions {
+          width: 100%;
+          flex-direction: column;
+        }
+
+        .dropzone-actions .btn {
+          width: 100%;
+        }
+
+        .video-viewport {
+          height: clamp(220px, 36vh, 360px);
+        }
+
+        .active-export-meta {
+          flex-wrap: wrap;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1442,8 +1478,8 @@
 
           <div id="emptyState" class="empty-stage">
             <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="選取或拖曳多支影片">
-              <h2 class="dropzone-title">選取多支影片，指定秒數一鍵輸出至同層子資料夾</h2>
-              <p class="dropzone-desc">
+              <h2 id="dropzoneTitle" class="dropzone-title">選取多支影片，指定秒數一鍵輸出至同層子資料夾</h2>
+              <p id="dropzoneDesc" class="dropzone-desc">
                 點擊「選擇影片資料夾」可直接讀入整個資料夾的影片，並於同資料夾內自動建立子資料夾分別輸出；也可拖曳或選取多支影片後一鍵批次輸出。全部於本機離線完成，不依賴任何套件。
               </p>
               <div class="dropzone-actions">
@@ -1457,7 +1493,7 @@
                   載入示範影片（3 支）
                 </button>
               </div>
-              <p class="dropzone-hint">
+              <p id="dropzoneHint" class="dropzone-hint">
                 支援瀏覽器可播放的 MP4、MOV、M4V、WebM 格式；Chrome / Edge 支援直接寫入同層子資料夾，其餘瀏覽器自動逐一下載並提供含子資料夾的 ZIP
               </p>
             </div>
@@ -1491,7 +1527,7 @@
             </div>
 
             <div id="videoViewport" class="video-viewport">
-              <video id="playerVideo" class="player-video" playsinline preload="metadata"></video>
+              <video id="playerVideo" class="player-video" playsinline webkit-playsinline="true" preload="metadata"></video>
               <div id="subtitlePreviewStage" class="subtitle-preview-stage is-hidden">
                 <div
                   id="subtitlePreviewBox"
@@ -1731,6 +1767,9 @@
 
               <div id="activeExportMeta" class="active-export-meta is-hidden">
                 <span id="activeExportInfo" class="export-info-text tabular"></span>
+                <button id="activeShareBtn" type="button" class="btn btn-secondary btn-sm is-hidden">
+                  分享／存到相簿
+                </button>
                 <a id="activeDownloadLink" class="btn btn-success btn-sm" href="#" download>
                   下載短片
                 </a>

@@ -2,9 +2,25 @@
   'use strict';
 
   const VIDEO_EXT_RE = /\.(mov|mp4|m4v|mkv|webm|avi)$/i;
-  const MAX_AUDIO_DECODE_BYTES = 150 * 1024 * 1024;
-  const ANALYSIS_CONCURRENCY = 2;
-  const EXPORT_CONCURRENCY_MAX = 3;
+  const UA = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const IS_IOS =
+    /iPad|iPhone|iPod/i.test(UA) ||
+    (typeof navigator !== 'undefined' &&
+      navigator.platform === 'MacIntel' &&
+      navigator.maxTouchPoints > 1);
+  const IS_MOBILE =
+    IS_IOS ||
+    /Android|Mobile|Silk|Kindle|BlackBerry|Opera Mini|IEMobile/i.test(UA) ||
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches);
+  const SUPPORTS_DIR_PICKER =
+    typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && !IS_MOBILE;
+  const MAX_AUDIO_DECODE_BYTES = IS_MOBILE ? 30 * 1024 * 1024 : 150 * 1024 * 1024;
+  const ANALYSIS_CONCURRENCY = IS_MOBILE ? 1 : 2;
+  const EXPORT_CONCURRENCY_MAX = IS_MOBILE ? 1 : 3;
+  const PROBE_TIMEOUT_MS = IS_MOBILE ? 30000 : 15000;
+  const SEEK_TIMEOUT_MS = IS_MOBILE ? 6000 : 4000;
   const DEMO_SAMPLE_VIDEOS = [
     { url: './samples/demo_tokyo.mp4', filename: 'demo_tokyo.mp4' },
     { url: './samples/demo_kawaguchiko.mp4', filename: 'demo_kawaguchiko.mp4' },
@@ -16,7 +32,7 @@
     selectedId: null,
     globalSeconds: 2,
     strategy: 'balanced',
-    quality: 'original',
+    quality: IS_MOBILE ? '1080p' : 'original',
     fade: false,
     defaultMuteAudio: true,
     subFolderName: 'highlights_2s',
@@ -1097,12 +1113,140 @@
   }
 
   /* Video Probing & Signal Analysis (Browser Native) */
-  function seekVideo(videoEl, timeSec, timeoutMs = 4000) {
+  function createHiddenVideoEl(muted = true) {
+    const v = document.createElement('video');
+    v.muted = Boolean(muted);
+    if (muted) {
+      v.defaultMuted = true;
+      v.setAttribute('muted', '');
+      v.volume = 0;
+    } else {
+      v.volume = 1;
+    }
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', '');
+    v.preload = 'auto';
+    // Keep 2x2 px inside viewport (opacity 0.001) so iOS WebKit does not defer frame decoding
+    v.style.cssText =
+      'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;';
+    document.body.appendChild(v);
+    return v;
+  }
+
+  function destroyHiddenVideoEl(v) {
+    if (!v) return;
+    try {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    } catch {
+      /* ignore */
+    }
+    if (v.parentNode) v.remove();
+  }
+
+  function waitForVideoElementReady(v, timeoutMs, errDecodeMsg, errTimeoutMsg) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let nudged = false;
+      let metaFallbackTimer = null;
+
+      const hasValidMeta = () =>
+        Boolean(v.duration && Number.isFinite(v.duration) && v.videoWidth > 0 && v.videoHeight > 0);
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (metaFallbackTimer !== null) clearTimeout(metaFallbackTimer);
+        v.removeEventListener('loadeddata', onFrameReady);
+        v.removeEventListener('canplay', onFrameReady);
+        v.removeEventListener('seeked', onFrameReady);
+        v.removeEventListener('loadedmetadata', onMeta);
+        v.removeEventListener('error', onError);
+      };
+
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(v);
+      };
+
+      const onFrameReady = () => {
+        if (settled || !hasValidMeta()) return;
+        finishOk();
+      };
+
+      const onMeta = () => {
+        if (settled || !hasValidMeta()) return;
+        if (v.readyState >= 2) {
+          finishOk();
+          return;
+        }
+        // iOS WebKit often stops at readyState=1 (HAVE_METADATA) until nudged to decode frame 0
+        if (!nudged) {
+          nudged = true;
+          try {
+            const p = v.play();
+            if (p && typeof p.then === 'function') {
+              p.then(() => {
+                if (settled) return;
+                v.pause();
+                if (hasValidMeta() && v.readyState >= 2) finishOk();
+              }).catch(() => {});
+            }
+          } catch {
+            /* ignore autoplay denial */
+          }
+          try {
+            if (v.currentTime === 0) {
+              v.currentTime = Math.min(0.01, Math.max(0.001, v.duration * 0.01));
+            }
+          } catch {
+            /* ignore seek error */
+          }
+          metaFallbackTimer = setTimeout(() => {
+            if (!settled && hasValidMeta()) finishOk();
+          }, 2500);
+        }
+      };
+
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(errDecodeMsg));
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        if (hasValidMeta()) {
+          finishOk();
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(new Error(errTimeoutMsg));
+      }, timeoutMs);
+
+      v.addEventListener('loadeddata', onFrameReady);
+      v.addEventListener('canplay', onFrameReady);
+      v.addEventListener('seeked', onFrameReady);
+      v.addEventListener('loadedmetadata', onMeta);
+      v.addEventListener('error', onError);
+    });
+  }
+
+  function seekVideo(videoEl, timeSec, timeoutMs = SEEK_TIMEOUT_MS) {
     return new Promise((resolve) => {
       const target = Math.max(0, timeSec);
       if (Math.abs(videoEl.currentTime - target) < 0.015 && videoEl.readyState >= 2) {
         return resolve();
       }
+      const effectiveTarget =
+        target === 0 && videoEl.currentTime === 0 && videoEl.readyState < 2
+          ? Math.min(0.01, Math.max(0.001, (videoEl.duration || 1) * 0.01))
+          : target;
       let done = false;
       const finish = () => {
         if (done) return;
@@ -1114,59 +1258,29 @@
       const timer = setTimeout(finish, timeoutMs);
       videoEl.addEventListener('seeked', finish, { once: true });
       try {
-        videoEl.currentTime = target;
+        videoEl.currentTime = effectiveTarget;
       } catch {
         finish();
       }
     });
   }
 
-  function probeVideoElement(objectUrl, filename) {
-    return new Promise((resolve, reject) => {
-      const v = document.createElement('video');
-      v.muted = true;
-      v.playsInline = true;
-      v.preload = 'auto';
-
-      let settled = false;
-      const cleanup = () => {
-        clearTimeout(timer);
-        v.removeEventListener('loadeddata', onReady);
-        v.removeEventListener('canplay', onReady);
-        v.removeEventListener('error', onError);
-      };
-      const onReady = () => {
-        if (settled) return;
-        if (!v.duration || !Number.isFinite(v.duration) || v.videoWidth <= 0) return;
-        settled = true;
-        cleanup();
-        resolve(v);
-      };
-      const onError = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        v.src = '';
-        reject(
-          new Error(
-            `瀏覽器無法解碼「${filename}」，建議改用 H.264 MP4 或使用 Safari / 支援該編碼的瀏覽器`
-          )
-        );
-      };
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        v.src = '';
-        reject(new Error(`讀取「${filename}」逾時或格式不支援`));
-      }, 12000);
-
-      v.addEventListener('loadeddata', onReady);
-      v.addEventListener('canplay', onReady);
-      v.addEventListener('error', onError);
-      v.src = objectUrl;
-      v.load();
-    });
+  async function probeVideoElement(objectUrl, filename) {
+    const v = createHiddenVideoEl(true);
+    const readyPromise = waitForVideoElementReady(
+      v,
+      PROBE_TIMEOUT_MS,
+      `瀏覽器無法解碼「${filename}」，建議改用 H.264 MP4 或使用 Safari / 支援該編碼的瀏覽器`,
+      `讀取「${filename}」逾時或格式不支援`
+    );
+    v.src = objectUrl;
+    v.load();
+    try {
+      return await readyPromise;
+    } catch (err) {
+      destroyHiddenVideoEl(v);
+      throw err;
+    }
   }
 
   function computeFrameMetrics(imgData, w, h, prevLuma) {
@@ -1252,7 +1366,10 @@
     }
     try {
       const arrBuf = await file.arrayBuffer();
-      const audioBuf = await ctx.decodeAudioData(arrBuf);
+      const audioBuf = await Promise.race([
+        ctx.decodeAudioData(arrBuf),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('audio decode timeout')), 5000)),
+      ]);
       const sr = audioBuf.sampleRate;
       const nCh = Math.min(2, audioBuf.numberOfChannels);
       if (nCh === 0 || audioBuf.length === 0) {
@@ -1310,8 +1427,9 @@
       const isSlowMo = fpsInfo.fps >= 100;
       const defaultSpeed = isSlowMo ? 0.25 : 1;
 
-      const step =
-        isSlowMo && duration <= 8
+      const step = IS_MOBILE
+        ? Math.max(0.35, Math.min(1.5, Math.round((duration / 18) * 20) / 20))
+        : isSlowMo && duration <= 8
           ? 0.15
           : duration <= 12
             ? 0.25
@@ -1328,9 +1446,9 @@
       analysisCanvas.height = ah;
       const aCtx = analysisCanvas.getContext('2d', { willReadFrequently: true });
 
-      const tileCount = 10;
-      const tileW = 160;
-      const tileH = Math.max(40, Math.round((160 * height) / width) & ~1);
+      const tileCount = IS_MOBILE ? 8 : 10;
+      const tileW = IS_MOBILE ? 120 : 160;
+      const tileH = Math.max(40, Math.round((tileW * height) / width) & ~1);
       const stripCanvas = document.createElement('canvas');
       stripCanvas.width = tileW * tileCount;
       stripCanvas.height = tileH;
@@ -1413,8 +1531,8 @@
 
       const selection = selectHighlight(signals, targetSeconds, strategy, defaultSpeed);
 
-      const posterW = 320;
-      const posterH = Math.max(60, Math.round((320 * height) / width) & ~1);
+      const posterW = IS_MOBILE ? 240 : 320;
+      const posterH = Math.max(60, Math.round((posterW * height) / width) & ~1);
       const posterCanvas = document.createElement('canvas');
       posterCanvas.width = posterW;
       posterCanvas.height = posterH;
@@ -1453,11 +1571,7 @@
       URL.revokeObjectURL(objectUrl);
       throw err;
     } finally {
-      if (probeEl) {
-        probeEl.pause();
-        probeEl.removeAttribute('src');
-        probeEl.load();
-      }
+      destroyHiddenVideoEl(probeEl);
     }
   }
 
@@ -2106,26 +2220,29 @@
     }
 
     const hwModes = ['prefer-hardware', 'no-preference'];
+    const latencyModes = ['realtime', undefined];
 
-    for (const hardwareAcceleration of hwModes) {
-      for (const codec of codecs) {
-        const cfg = {
-          codec,
-          width,
-          height,
-          bitrate,
-          framerate,
-          latencyMode: 'realtime',
-          hardwareAcceleration,
-          avc: { format: 'avc' },
-        };
-        try {
-          const res = await VideoEncoder.isConfigSupported(cfg);
-          if (res && res.supported) {
-            return { ...cfg, ...(res.config || {}), avc: { format: 'avc' } };
+    for (const latencyMode of latencyModes) {
+      for (const hardwareAcceleration of hwModes) {
+        for (const codec of codecs) {
+          const cfg = {
+            codec,
+            width,
+            height,
+            bitrate,
+            framerate,
+            hardwareAcceleration,
+            avc: { format: 'avc' },
+          };
+          if (latencyMode) cfg.latencyMode = latencyMode;
+          try {
+            const res = await VideoEncoder.isConfigSupported(cfg);
+            if (res && res.supported) {
+              return { ...cfg, ...(res.config || {}), avc: { format: 'avc' } };
+            }
+          } catch {
+            /* try next codec */
           }
-        } catch {
-          /* try next codec */
         }
       }
     }
@@ -2143,7 +2260,10 @@
     let audioBuf;
     try {
       const raw = await file.arrayBuffer();
-      audioBuf = await ctx.decodeAudioData(raw);
+      audioBuf = await Promise.race([
+        ctx.decodeAudioData(raw),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('audio decode timeout')), 5000)),
+      ]);
     } catch {
       return null;
     }
@@ -2298,15 +2418,7 @@
       throw new Error('找不到支援的 H.264 硬體編碼設定');
     }
 
-    const recVideo = document.createElement('video');
-    recVideo.playsInline = true;
-    recVideo.preload = 'auto';
-    recVideo.muted = true;
-    recVideo.volume = 0;
-    // Attach offscreen to document so requestVideoFrameCallback never throttles
-    recVideo.style.cssText =
-      'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0.01;pointer-events:none;';
-    document.body.appendChild(recVideo);
+    const recVideo = createHiddenVideoEl(true);
 
     const canvas = document.createElement('canvas');
     canvas.width = dims.width;
@@ -2341,38 +2453,24 @@
 
     try {
       videoEncoder.configure(encCfg);
+      const readyPromise = waitForVideoElementReady(
+        recVideo,
+        PROBE_TIMEOUT_MS,
+        '無法載入影片進行編碼',
+        '載入影片串流逾時'
+      );
       recVideo.src = video.objectUrl;
-
-      await new Promise((resolve, reject) => {
-        const onReady = () => {
-          cleanup();
-          resolve();
-        };
-        const onErr = () => {
-          cleanup();
-          reject(new Error('無法載入影片進行編碼'));
-        };
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(new Error('載入影片串流逾時'));
-        }, 12000);
-        const cleanup = () => {
-          clearTimeout(timer);
-          recVideo.removeEventListener('loadeddata', onReady);
-          recVideo.removeEventListener('error', onErr);
-        };
-        recVideo.addEventListener('loadeddata', onReady);
-        recVideo.addEventListener('error', onErr);
-        recVideo.load();
-      });
+      recVideo.load();
+      await readyPromise;
 
       await seekVideo(recVideo, start, 6000);
 
       // Adaptive slow-down keeps decode <= ~16fps wall-clock (handles 30/60/120/240fps without drops)
+      const minDecodeRate = IS_IOS ? (sourceFps <= 35 ? 0.5 : 0.25) : 0.0625;
       const decodeRate = opts.forceSlowDecodeRate
         ? opts.forceSlowDecodeRate
         : Math.max(
-            0.0625,
+            minDecodeRate,
             Math.min(sourceDuration <= 6 ? 0.5 : 0.7, Math.round((16 / sourceFps) * 160) / 160)
           );
       recVideo.playbackRate = decodeRate;
@@ -2594,10 +2692,7 @@
       } catch {
         /* ignore */
       }
-      recVideo.pause();
-      recVideo.removeAttribute('src');
-      recVideo.load();
-      recVideo.remove();
+      destroyHiddenVideoEl(recVideo);
     }
   }
 
@@ -2613,192 +2708,190 @@
       pixels >= 1920 * 1080 ? 12000000 : pixels >= 1280 * 720 ? 7000000 : 4000000;
     const useFade = Boolean(fade) && outDur >= 1.0;
 
-    const recVideo = document.createElement('video');
-    recVideo.playsInline = true;
-    recVideo.preload = 'auto';
-    recVideo.muted = Boolean(muteAudio);
-    recVideo.volume = muteAudio ? 0 : 1;
+    const recVideo = createHiddenVideoEl(Boolean(muteAudio));
     recVideo.playbackRate = safeSpeed;
-    recVideo.src = video.objectUrl;
-
-    await new Promise((resolve, reject) => {
-      const onReady = () => {
-        cleanup();
-        resolve();
-      };
-      const onErr = () => {
-        cleanup();
-        reject(new Error('無法載入影片進行輸出'));
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error('載入輸出串流逾時'));
-      }, 12000);
-      const cleanup = () => {
-        clearTimeout(timer);
-        recVideo.removeEventListener('loadeddata', onReady);
-        recVideo.removeEventListener('error', onErr);
-      };
-      recVideo.addEventListener('loadeddata', onReady);
-      recVideo.addEventListener('error', onErr);
-      recVideo.load();
-    });
-
-    await seekVideo(recVideo, start, 6000);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = dims.width;
-    canvas.height = dims.height;
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
-
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, dims.width, dims.height);
-    ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
-    if (opts.subtitle) {
-      drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
-    }
-
-    let canvasStream = canvas.captureStream(0);
-    let canvasVideoTrack = canvasStream.getVideoTracks()[0];
-    if (!canvasVideoTrack || typeof canvasVideoTrack.requestFrame !== 'function') {
-      for (const t of canvasStream.getTracks()) t.stop();
-      canvasStream = canvas.captureStream(Math.round(video.meta.fps || 30));
-      canvasVideoTrack = canvasStream.getVideoTracks()[0] || null;
-    }
-    let combinedTracks = [...canvasStream.getVideoTracks()];
-
-    const audioCtx = muteAudio ? null : ensureAudioContext();
+    let active = true;
+    let safetyTimer = null;
+    let stream = null;
+    let canvasStream = null;
     let sourceNode = null;
     let gainNode = null;
     let destNode = null;
-    let hasAudioTrack = false;
-
-    if (!muteAudio && audioCtx) {
-      try {
-        sourceNode = audioCtx.createMediaElementSource(recVideo);
-        gainNode = audioCtx.createGain();
-        destNode = audioCtx.createMediaStreamDestination();
-        sourceNode.connect(gainNode);
-        gainNode.connect(destNode);
-        const audioTracks = destNode.stream.getAudioTracks();
-        if (audioTracks.length > 0) {
-          combinedTracks = [...combinedTracks, ...audioTracks];
-          hasAudioTrack = true;
-        }
-      } catch {
-        hasAudioTrack = false;
-      }
-    }
-
-    const stream = new MediaStream(combinedTracks);
-    const { recorder, profile } = createSupportedRecorder(stream, bitrate, hasAudioTrack);
-    const chunks = [];
-
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunks.push(ev.data);
-      }
-    };
-
-    if (gainNode && audioCtx) {
-      const now = audioCtx.currentTime;
-      if (useFade) {
-        gainNode.gain.setValueAtTime(0.001, now);
-        gainNode.gain.linearRampToValueAtTime(1.0, now + 0.25);
-        gainNode.gain.setValueAtTime(1.0, now + Math.max(0.25, clipDuration - 0.25));
-        gainNode.gain.linearRampToValueAtTime(0.001, now + clipDuration);
-      } else {
-        gainNode.gain.setValueAtTime(1.0, now);
-      }
-    }
-
-    const stopPromise = new Promise((resolve, reject) => {
-      recorder.onstop = () => resolve();
-      recorder.onerror = (ev) => reject(ev?.error || new Error('錄製過程發生錯誤'));
-    });
-
-    let active = true;
-    let rvfcHandle = null;
-    let rafHandle = null;
-    let safetyTimer = null;
-    let lastPct = -1;
-    let lastProgressTs = 0;
-
-    const finishRecording = () => {
-      if (!active) return;
-      active = false;
-      if (rvfcHandle !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
-        recVideo.cancelVideoFrameCallback(rvfcHandle);
-      }
-      if (rafHandle !== null) cancelAnimationFrame(rafHandle);
-      if (safetyTimer !== null) clearTimeout(safetyTimer);
-      recVideo.pause();
-      if (recorder.state !== 'inactive') {
-        try {
-          recorder.stop();
-        } catch {
-          /* ignore */
-        }
-      }
-    };
-
-    const drawFrame = () => {
-      if (!active) return;
-      const cur = recVideo.currentTime;
-      const elapsed = Math.max(0, cur - start);
-      const pct = Math.max(0, Math.min(99, Math.round((elapsed / clipDuration) * 100)));
-      const nowTs = performance.now();
-      if (pct !== lastPct && (pct - lastPct >= 5 || nowTs - lastProgressTs >= 180)) {
-        lastPct = pct;
-        lastProgressTs = nowTs;
-        onProgress(pct);
-      }
-
-      if (useFade) {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, dims.width, dims.height);
-        let alpha = 1.0;
-        if (elapsed < 0.25) alpha = Math.max(0, elapsed / 0.25);
-        else if (elapsed > clipDuration - 0.25)
-          alpha = Math.max(0, (clipDuration - elapsed) / 0.25);
-        ctx.globalAlpha = alpha;
-        ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
-        if (opts.subtitle) {
-          drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
-        }
-        ctx.globalAlpha = 1.0;
-      } else {
-        ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
-        if (opts.subtitle) {
-          drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
-        }
-      }
-      if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === 'function') {
-        canvasVideoTrack.requestFrame();
-      }
-
-      if (cur >= end - 0.015 || recVideo.ended) {
-        finishRecording();
-        return;
-      }
-
-      if (typeof recVideo.requestVideoFrameCallback === 'function') {
-        rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
-      } else {
-        rafHandle = requestAnimationFrame(drawFrame);
-      }
-    };
 
     try {
-      recorder.start();
+      const readyPromise = waitForVideoElementReady(
+        recVideo,
+        PROBE_TIMEOUT_MS,
+        '無法載入影片進行輸出',
+        '載入輸出串流逾時'
+      );
+      recVideo.src = video.objectUrl;
+      recVideo.load();
+      await readyPromise;
+
+      await seekVideo(recVideo, start, 6000);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = dims.width;
+      canvas.height = dims.height;
+      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, dims.width, dims.height);
+      ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
+      if (opts.subtitle) {
+        drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+      }
+
+      canvasStream = canvas.captureStream(0);
+      let canvasVideoTrack = canvasStream.getVideoTracks()[0];
+      if (!canvasVideoTrack || typeof canvasVideoTrack.requestFrame !== 'function') {
+        for (const t of canvasStream.getTracks()) t.stop();
+        const captureFps = Math.min(IS_MOBILE ? 30 : 60, Math.max(15, Math.round(video.meta.fps || 30)));
+        canvasStream = canvas.captureStream(captureFps);
+        canvasVideoTrack = canvasStream.getVideoTracks()[0] || null;
+      }
+      let combinedTracks = [...canvasStream.getVideoTracks()];
+
+      const audioCtx = muteAudio ? null : ensureAudioContext();
+      let hasAudioTrack = false;
+
+      if (!muteAudio && audioCtx) {
+        try {
+          sourceNode = audioCtx.createMediaElementSource(recVideo);
+          gainNode = audioCtx.createGain();
+          destNode = audioCtx.createMediaStreamDestination();
+          sourceNode.connect(gainNode);
+          gainNode.connect(destNode);
+          const audioTracks = destNode.stream.getAudioTracks();
+          if (audioTracks.length > 0) {
+            combinedTracks = [...combinedTracks, ...audioTracks];
+            hasAudioTrack = true;
+          }
+        } catch {
+          hasAudioTrack = false;
+        }
+      }
+
+      stream = new MediaStream(combinedTracks);
+      const { recorder, profile } = createSupportedRecorder(stream, bitrate, hasAudioTrack);
+      const chunks = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunks.push(ev.data);
+        }
+      };
+
+      if (gainNode && audioCtx) {
+        const now = audioCtx.currentTime;
+        if (useFade) {
+          gainNode.gain.setValueAtTime(0.001, now);
+          gainNode.gain.linearRampToValueAtTime(1.0, now + 0.25);
+          gainNode.gain.setValueAtTime(1.0, now + Math.max(0.25, clipDuration - 0.25));
+          gainNode.gain.linearRampToValueAtTime(0.001, now + clipDuration);
+        } else {
+          gainNode.gain.setValueAtTime(1.0, now);
+        }
+      }
+
+      const stopPromise = new Promise((resolve, reject) => {
+        recorder.onstop = () => resolve();
+        recorder.onerror = (ev) => reject(ev?.error || new Error('錄製過程發生錯誤'));
+      });
+
+      let rvfcHandle = null;
+      let rafHandle = null;
+      let lastPct = -1;
+      let lastProgressTs = 0;
+
+      const finishRecording = () => {
+        if (!active) return;
+        active = false;
+        if (rvfcHandle !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
+          recVideo.cancelVideoFrameCallback(rvfcHandle);
+        }
+        if (rafHandle !== null) cancelAnimationFrame(rafHandle);
+        if (safetyTimer !== null) clearTimeout(safetyTimer);
+        recVideo.pause();
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            /* ignore */
+          }
+        }
+      };
+
+      const drawFrame = () => {
+        if (!active) return;
+        const cur = recVideo.currentTime;
+        const elapsed = Math.max(0, cur - start);
+        const pct = Math.max(0, Math.min(99, Math.round((elapsed / clipDuration) * 100)));
+        const nowTs = performance.now();
+        if (pct !== lastPct && (pct - lastPct >= 5 || nowTs - lastProgressTs >= 180)) {
+          lastPct = pct;
+          lastProgressTs = nowTs;
+          onProgress(pct);
+        }
+
+        if (useFade) {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, dims.width, dims.height);
+          let alpha = 1.0;
+          if (elapsed < 0.25) alpha = Math.max(0, elapsed / 0.25);
+          else if (elapsed > clipDuration - 0.25)
+            alpha = Math.max(0, (clipDuration - elapsed) / 0.25);
+          ctx.globalAlpha = alpha;
+          ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
+          if (opts.subtitle) {
+            drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+          }
+          ctx.globalAlpha = 1.0;
+        } else {
+          ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
+          if (opts.subtitle) {
+            drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+          }
+        }
+        if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === 'function') {
+          canvasVideoTrack.requestFrame();
+        }
+
+        if (cur >= end - 0.015 || recVideo.ended) {
+          finishRecording();
+          return;
+        }
+
+        if (typeof recVideo.requestVideoFrameCallback === 'function') {
+          rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
+        } else {
+          rafHandle = requestAnimationFrame(drawFrame);
+        }
+      };
+
+      if (IS_IOS) recorder.start(250);
+      else recorder.start();
       if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === 'function') {
         canvasVideoTrack.requestFrame();
       }
       recVideo.addEventListener('ended', finishRecording, { once: true });
-      safetyTimer = setTimeout(finishRecording, (outDur + 2.5) * 1000);
+      safetyTimer = setTimeout(finishRecording, (outDur + 3.5) * 1000);
 
       recVideo.playbackRate = safeSpeed;
-      await recVideo.play();
+      try {
+        await recVideo.play();
+      } catch (playErr) {
+        // Fallback to muted playback if iOS blocks unmuted autoplay after async steps
+        if (!recVideo.muted) {
+          recVideo.muted = true;
+          recVideo.defaultMuted = true;
+          recVideo.setAttribute('muted', '');
+          await recVideo.play();
+        } else {
+          throw playErr;
+        }
+      }
       if (typeof recVideo.requestVideoFrameCallback === 'function') {
         rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
       } else {
@@ -2836,14 +2929,16 @@
     } finally {
       active = false;
       if (safetyTimer !== null) clearTimeout(safetyTimer);
-      for (const track of stream.getTracks()) track.stop();
-      for (const track of canvasStream.getTracks()) track.stop();
+      if (stream) {
+        for (const track of stream.getTracks()) track.stop();
+      }
+      if (canvasStream) {
+        for (const track of canvasStream.getTracks()) track.stop();
+      }
       if (sourceNode) sourceNode.disconnect();
       if (gainNode) gainNode.disconnect();
       if (destNode) destNode.disconnect();
-      recVideo.pause();
-      recVideo.removeAttribute('src');
-      recVideo.load();
+      destroyHiddenVideoEl(recVideo);
     }
   }
 
@@ -2911,9 +3006,62 @@
     if (state.outputParentHandle) {
       el.outputTargetLabel.textContent = `輸出目標：${state.outputParentHandle.name} / ${sub}`;
       el.chooseOutputDirBtn.textContent = `目標：${state.outputParentHandle.name}`;
+    } else if (IS_MOBILE) {
+      el.outputTargetLabel.textContent = `輸出目標：手機下載／分享存回相簿（ZIP 內含 ${sub}）`;
+      el.chooseOutputDirBtn.textContent = '設定輸出資料夾';
     } else {
       el.outputTargetLabel.textContent = `輸出目標：尚未指定資料夾（一鍵輸出將自動分別下載，ZIP 內含 ${sub}）`;
       el.chooseOutputDirBtn.textContent = '設定輸出資料夾';
+    }
+  }
+
+  function canShareVideoBlob() {
+    return (
+      IS_MOBILE &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function'
+    );
+  }
+
+  async function shareExportedVideo(video) {
+    if (!video?.exportResult?.blob || !canShareVideoBlob()) return;
+    const { blob, filename, mimeType } = video.exportResult;
+    const shareFile = new File([blob], filename, { type: mimeType || 'video/mp4' });
+    if (!navigator.canShare({ files: [shareFile] })) {
+      triggerBlobDownload(video.exportResult.url, filename);
+      return;
+    }
+    try {
+      await navigator.share({ files: [shareFile], title: filename });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      triggerBlobDownload(video.exportResult.url, filename);
+    }
+  }
+
+  function applyPlatformAdaptations() {
+    el.qualitySelect.value = state.quality;
+    if (!IS_MOBILE) return;
+
+    if (el.pickFolderBtn) el.pickFolderBtn.classList.add('is-hidden');
+    if (el.pickFolderQueueBtn) el.pickFolderQueueBtn.classList.add('is-hidden');
+    if (el.chooseOutputDirBtn) el.chooseOutputDirBtn.classList.add('is-hidden');
+    if (el.pickFilesBtn) {
+      el.pickFilesBtn.classList.remove('btn-secondary');
+      el.pickFilesBtn.classList.add('btn-primary');
+      el.pickFilesBtn.textContent = '從相簿／檔案選取影片';
+    }
+    if (el.dropzoneTitle) {
+      el.dropzoneTitle.textContent = '從手機選取影片，自動挑出精華並快速輸出';
+    }
+    if (el.dropzoneDesc) {
+      el.dropzoneDesc.textContent =
+        '點擊「從相簿／檔案選取影片」即可挑選多支影片，自動分析畫面動態與質感並剪出精華；全部於手機本機處理，影片不會上傳至任何伺服器。';
+    }
+    if (el.dropzoneHint) {
+      el.dropzoneHint.textContent =
+        '建議一次選取 1–5 支短片以維持手機流暢；支援單支下載、透過分享存回相簿，或一鍵打包下載 ZIP';
     }
   }
 
@@ -2931,7 +3079,7 @@
 
   async function pickSourceFolderAndLoad() {
     if (state.isBusy) return;
-    if (typeof window.showDirectoryPicker === 'function') {
+    if (SUPPORTS_DIR_PICKER) {
       try {
         const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
         state.outputParentHandle = dirHandle;
@@ -2961,7 +3109,7 @@
   }
 
   async function chooseOutputParentDir() {
-    if (typeof window.showDirectoryPicker !== 'function') {
+    if (!SUPPORTS_DIR_PICKER) {
       showBanner(
         '目前瀏覽器不支援直接寫入本機資料夾；點擊「一鍵批次輸出全部」將自動分別下載所有短片，或使用「打包下載 ZIP」取得子資料夾',
         'info'
@@ -3540,6 +3688,9 @@
         el.activeDownloadLink.removeAttribute('href');
       }
       el.activeDownloadLink.download = video.exportResult.filename;
+      if (el.activeShareBtn) {
+        el.activeShareBtn.classList.toggle('is-hidden', !canShareVideoBlob());
+      }
     } else {
       el.activeExportMeta.classList.add('is-hidden');
     }
@@ -3765,6 +3916,7 @@
   }
 
   function computeBatchConcurrency(videoList) {
+    if (IS_MOBILE) return 1;
     const hasWebCodecs =
       typeof window.VideoEncoder === 'function' && typeof window.VideoFrame === 'function';
     if (!hasWebCodecs) return 1;
@@ -3783,7 +3935,7 @@
     const subFolder = getActiveSubFolderName();
 
     // If browser supports direct folder write and user hasn't chosen a folder yet, ask once inside user gesture
-    if (!state.outputParentHandle && typeof window.showDirectoryPicker === 'function') {
+    if (!state.outputParentHandle && SUPPORTS_DIR_PICKER) {
       try {
         const chosen = await window.showDirectoryPicker({ mode: 'readwrite' });
         state.outputParentHandle = chosen;
@@ -4024,6 +4176,11 @@
         } else if (subDirHandle && savedToDirCount > 0) {
           showBanner(
             `已完成全部 ${okCount} 支短片（${savedToDirCount} 支寫入「${subFolder}」，其餘已自動下載）`,
+            'success'
+          );
+        } else if (IS_MOBILE && okCount > 1) {
+          showBanner(
+            `已完成全部 ${okCount} 支精華短片！請點選「打包下載 ZIP」一次保存，或在影片清單逐支下載／分享存回相簿`,
             'success'
           );
         } else {
@@ -4691,6 +4848,13 @@
       if (video) exportSingle(video.id);
     });
 
+    if (el.activeShareBtn) {
+      el.activeShareBtn.addEventListener('click', () => {
+        const video = getSelectedVideo();
+        if (video) shareExportedVideo(video);
+      });
+    }
+
     el.queueList.addEventListener('click', (e) => {
       const stopEl = e.target.closest('[data-action="stop-prop"]');
       if (stopEl) {
@@ -4818,6 +4982,9 @@
       'folderFallbackInput',
       'emptyState',
       'dropzone',
+      'dropzoneTitle',
+      'dropzoneDesc',
+      'dropzoneHint',
       'pickFolderBtn',
       'pickFilesBtn',
       'loadDemoVideosBtn',
@@ -4878,6 +5045,7 @@
       'exportSingleBtn',
       'activeExportMeta',
       'activeExportInfo',
+      'activeShareBtn',
       'activeDownloadLink',
       'queuePane',
       'queueHeading',
@@ -4900,6 +5068,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     cacheDom();
+    applyPlatformAdaptations();
     initFormatBadge();
     updateOutputTargetUI();
     bindEvents();
