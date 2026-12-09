@@ -5033,9 +5033,36 @@
     }
   }
 
+  function setMobileTab(tabName) {
+    const valid = ['trim', 'subtitle', 'queue', 'export'].includes(tabName) ? tabName : 'trim';
+    document.body.dataset.mobileTab = valid;
+    if (el.mobileTabBar) {
+      for (const btn of el.mobileTabBar.querySelectorAll('.mobile-tab-btn')) {
+        const active = btn.dataset.mobileTab === valid;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      }
+    }
+    requestAnimationFrame(() => {
+      const video = getSelectedVideo();
+      if (video && valid === 'trim') {
+        drawEnergyCurve(video);
+      }
+      renderSubtitlePreview();
+    });
+  }
+
   function updateTopBarState() {
     const total = state.videos.length;
     const exportedCount = state.videos.filter((v) => Boolean(v.exportResult)).length;
+
+    document.body.classList.toggle('has-videos', total > 0);
+    if (!document.body.dataset.mobileTab) {
+      document.body.dataset.mobileTab = 'trim';
+    }
+    if (el.mobileQueueTabCount) {
+      el.mobileQueueTabCount.textContent = String(total);
+    }
 
     el.headerClipBadge.textContent = `${total} 支影片`;
     el.queueHeading.textContent = `影片清單 (${total})`;
@@ -5376,9 +5403,9 @@
     const paused = el.playerVideo.paused;
     el.playHighlightBtn.textContent = paused
       ? state.previewMode === 'exported'
-        ? '播放輸出短片'
-        : '播放精華片段'
-      : '暫停播放';
+        ? '播放輸出'
+        : '播放精華'
+      : '暫停';
   }
 
   function getRenderedVideoBox(video) {
@@ -5528,6 +5555,9 @@
     el.activeVideoMeta.textContent = `${video.meta.width} × ${video.meta.height} · ${fpsLabel} · ${formatBytes(video.meta.sizeBytes)} · 原長 ${formatSec(video.meta.duration)} 秒`;
 
     const hasExport = Boolean(video.exportResult);
+    if (el.previewModeGroup) {
+      el.previewModeGroup.classList.toggle('is-hidden', !hasExport);
+    }
     el.modeExportedBtn.disabled = !hasExport;
     if (state.previewMode === 'exported' && !hasExport) {
       state.previewMode = 'original';
@@ -6678,6 +6708,21 @@
       el.fileInput.click();
     });
 
+    if (el.mobileQuickAddBtn) {
+      el.mobileQuickAddBtn.addEventListener('click', () => {
+        unlockIosVideoPool();
+        el.fileInput.click();
+      });
+    }
+
+    if (el.mobileTabBar) {
+      el.mobileTabBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('.mobile-tab-btn');
+        if (!btn) return;
+        setMobileTab(btn.dataset.mobileTab);
+      });
+    }
+
     el.folderFallbackInput.addEventListener('change', (e) => {
       if (e.target.files?.length) {
         const topLevelFiles = Array.from(e.target.files).filter((f) => {
@@ -6965,6 +7010,9 @@
     const ids = [
       'headerClipBadge',
       'formatBadge',
+      'mobileQuickAddBtn',
+      'mobileTabBar',
+      'mobileQueueTabCount',
       'presetPills',
       'globalSecondsInput',
       'applyAllSecondsBtn',
@@ -7001,6 +7049,7 @@
       'inspectorStage',
       'activeVideoName',
       'activeVideoMeta',
+      'previewModeGroup',
       'modeOriginalBtn',
       'modeExportedBtn',
       'videoViewport',
