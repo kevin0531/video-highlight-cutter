@@ -1,0 +1,1782 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'none'; font-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none';"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>精華短片快剪工具</title>
+    <style>
+      :root {
+        --bg-canvas: #0e1014;
+        --bg-panel: #151820;
+        --bg-surface: #1c202b;
+        --bg-surface-hover: #242938;
+        --border-subtle: #272d3d;
+        --border-strong: #384056;
+        --text-primary: #f3f5f9;
+        --text-secondary: #a6b0c3;
+        --text-muted: #7c879e;
+        --accent: #f59e0b;
+        --accent-hover: #fbbf24;
+        --accent-text: #111318;
+        --accent-soft: rgba(245, 158, 11, 0.16);
+        --signal-motion: #38bdf8;
+        --signal-audio: #a78bfa;
+        --success-soft: rgba(16, 185, 129, 0.16);
+        --danger-soft: rgba(239, 68, 68, 0.14);
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 12px;
+        --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang TC',
+          'Noto Sans TC', 'Microsoft JhengHei', sans-serif;
+        --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background: var(--bg-canvas);
+        color: var(--text-primary);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        text-autospace: normal;
+        -webkit-font-smoothing: antialiased;
+        caret-color: var(--accent);
+      }
+
+      ::selection {
+        background: var(--accent);
+        color: var(--accent-text);
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      ::-webkit-scrollbar-track {
+        background: var(--bg-panel);
+      }
+
+      ::-webkit-scrollbar-thumb {
+        background: var(--border-strong);
+        border-radius: 999px;
+      }
+
+      ::-webkit-scrollbar-thumb:hover {
+        background: var(--text-muted);
+      }
+
+      button,
+      input,
+      select {
+        font-family: inherit;
+        color: inherit;
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .tabular {
+        font-variant-numeric: tabular-nums;
+      }
+
+      .is-hidden {
+        display: none !important;
+      }
+
+      .app-shell {
+        display: flex;
+        flex-direction: column;
+        min-height: 100vh;
+      }
+
+      /* Top Command Bar */
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 16px;
+        padding: 12px 20px;
+        background: var(--bg-panel);
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .topbar-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .brand-title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .badge-accent {
+        background: var(--accent-soft);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: var(--accent);
+      }
+
+      .topbar-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+        flex: 1 1 auto;
+      }
+
+      .control-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 10px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+      }
+
+      .control-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .preset-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .pill-btn {
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-panel);
+        color: var(--text-secondary);
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+      }
+
+      .pill-btn:hover {
+        background: var(--bg-surface-hover);
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+      }
+
+      .pill-btn.is-active {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .inline-input-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        padding: 2px 8px;
+      }
+
+      .inline-input-wrap:focus-within {
+        border-color: var(--accent);
+      }
+
+      .num-input {
+        width: 52px;
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-weight: 600;
+        padding: 2px 0;
+        text-align: right;
+        outline: none;
+      }
+
+      .text-input {
+        width: 124px;
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 2px 0;
+        outline: none;
+      }
+
+      .unit-label {
+        font-size: 12px;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .segmented {
+        display: inline-flex;
+        align-items: center;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-sm);
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .seg-btn {
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 150ms ease-out, color 150ms ease-out;
+      }
+
+      .seg-btn:hover:not(:disabled) {
+        color: var(--text-primary);
+        background: var(--bg-surface-hover);
+      }
+
+      .seg-btn.is-active {
+        background: var(--bg-surface-hover);
+        color: var(--accent);
+        box-shadow: inset 0 0 0 1px var(--border-strong);
+      }
+
+      .seg-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .select-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .select-input {
+        background: var(--bg-panel);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        padding: 4px 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-primary);
+        cursor: pointer;
+      }
+
+      .toggle-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .toggle-wrap input[type='checkbox'] {
+        accent-color: var(--accent);
+        width: 14px;
+        height: 14px;
+        cursor: pointer;
+      }
+
+      .topbar-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      /* Buttons */
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: var(--radius-sm);
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        border: 1px solid transparent;
+        cursor: pointer;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: background 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out,
+          opacity 150ms ease-out;
+      }
+
+      .btn-sm {
+        padding: 5px 10px;
+        font-size: 12px;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: var(--accent-text);
+        border-color: var(--accent);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: var(--bg-surface);
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+      }
+
+      .btn-secondary:hover:not(:disabled) {
+        background: var(--bg-surface-hover);
+      }
+
+      .btn-success {
+        background: var(--success-soft);
+        color: #34d399;
+        border-color: rgba(16, 185, 129, 0.45);
+      }
+
+      .btn-success:hover:not(:disabled) {
+        background: rgba(16, 185, 129, 0.25);
+      }
+
+      .btn-ghost {
+        background: transparent;
+        color: var(--text-secondary);
+        border-color: transparent;
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--bg-surface);
+        color: var(--text-primary);
+      }
+
+      .btn:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
+
+      /* Status Banner */
+      .status-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 8px 20px;
+        background: var(--bg-surface);
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 13px;
+      }
+
+      .status-banner.is-error {
+        background: var(--danger-soft);
+        border-bottom-color: rgba(239, 68, 68, 0.4);
+        color: #fca5a5;
+      }
+
+      .status-banner.is-success {
+        background: var(--success-soft);
+        border-bottom-color: rgba(16, 185, 129, 0.35);
+        color: #6ee7b7;
+      }
+
+      /* Main Workspace */
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 420px;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+
+      /* Left Stage */
+      .stage-pane {
+        padding: 18px 22px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+
+      .empty-stage {
+        flex: 1 1 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 520px;
+      }
+
+      .dropzone {
+        width: 100%;
+        max-width: 680px;
+        padding: 46px 32px;
+        background: var(--bg-panel);
+        border: 1.5px dashed var(--border-strong);
+        border-radius: var(--radius-lg);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+        cursor: pointer;
+        transition: border-color 150ms ease-out, background 150ms ease-out;
+      }
+
+      .dropzone:hover,
+      .dropzone.is-dragover {
+        border-color: var(--accent);
+        background: #181c26;
+      }
+
+      .dropzone-title {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .dropzone-desc {
+        margin: 0;
+        max-width: 58ch;
+        color: var(--text-secondary);
+        font-size: 14px;
+      }
+
+      .dropzone-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 6px;
+      }
+
+      .dropzone-hint {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      /* Active Inspector */
+      .inspector-stage {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .stage-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .stage-title-block {
+        min-width: 0;
+      }
+
+      .stage-filename {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 700;
+        color: var(--text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .stage-meta {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .video-viewport {
+        position: relative;
+        width: 100%;
+        background: #07080a;
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: clamp(260px, 44vh, 460px);
+      }
+
+      .player-video {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      /* Live WYSIWYG Subtitle Overlay Stage */
+      .subtitle-preview-stage {
+        position: absolute;
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .subtitle-preview-box {
+        position: absolute;
+        pointer-events: auto;
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
+        max-width: 92%;
+        color: #ffffff;
+        line-height: 1.3;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .subtitle-preview-box:active {
+        cursor: grabbing;
+      }
+
+      .subtitle-preview-box.style-box {
+        background: rgba(14, 16, 20, 0.64);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 6px;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+      }
+
+      .subtitle-preview-box.style-shadow {
+        background: transparent;
+        border: none;
+        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9), 0 1px 2px rgba(0, 0, 0, 0.95);
+      }
+
+      .subtitle-preview-box.style-cinema {
+        background: rgba(10, 12, 16, 0.78);
+        border-left: 3px solid var(--accent);
+        border-radius: 3px;
+        letter-spacing: 0.03em;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+      }
+
+      .subtitle-line-main {
+        font-weight: 700;
+      }
+
+      .subtitle-line-sub {
+        font-weight: 500;
+        opacity: 0.88;
+        margin-top: 2px;
+      }
+
+      /* Subtitle Configuration Card */
+      .subtitle-card {
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .subtitle-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+      }
+
+      .subtitle-card-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .subtitle-card-styles {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .subtitle-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .subtitle-fields-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 14px;
+        padding: 7px 10px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-sm);
+      }
+
+      .subtitle-layout-grid {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 12px 16px;
+        align-items: start;
+      }
+
+      .pos-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 44px);
+        gap: 4px;
+      }
+
+      .pos-btn {
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-surface);
+        color: var(--text-secondary);
+        border-radius: 4px;
+        padding: 5px 0;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+      }
+
+      .pos-btn:hover {
+        background: var(--bg-surface-hover);
+        color: var(--text-primary);
+        border-color: var(--border-strong);
+      }
+
+      .pos-btn.is-active {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .subtitle-sliders {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .slider-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .slider-row input[type='range'] {
+        flex: 1 1 auto;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+
+      .slider-val {
+        width: 38px;
+        text-align: right;
+        font-family: var(--font-mono);
+        color: var(--text-primary);
+        font-weight: 600;
+      }
+
+      .subtitle-clip-edits {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 10px;
+        padding-top: 8px;
+        border-top: 1px solid var(--border-subtle);
+      }
+
+      .clip-field {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-sm);
+        padding: 3px 8px;
+        font-size: 12px;
+      }
+
+      .clip-field:focus-within {
+        border-color: var(--accent);
+      }
+
+      .clip-field-label {
+        color: var(--text-muted);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .clip-text-input {
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-size: 12px;
+        font-weight: 600;
+        outline: none;
+        width: 90px;
+      }
+
+      .clip-text-input.is-wide {
+        width: 140px;
+      }
+
+      .clip-text-input.is-mono {
+        font-family: var(--font-mono);
+        width: 88px;
+      }
+
+      @media (max-width: 720px) {
+        .subtitle-layout-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .transport-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 12px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+      }
+
+      .transport-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .transport-readout {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text-primary);
+      }
+
+      .readout-sep {
+        color: var(--text-muted);
+      }
+
+      .readout-highlight {
+        color: var(--accent);
+        font-weight: 700;
+      }
+
+      .readout-muted {
+        color: var(--text-secondary);
+      }
+
+      /* Filmstrip + Energy Timeline */
+      .timeline-card {
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .timeline-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 14px;
+      }
+
+      .timeline-score-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .score-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 700;
+      }
+
+      .reason-text {
+        font-size: 13px;
+        color: var(--text-primary);
+        font-weight: 500;
+      }
+
+      .warn-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        color: #7dd3fc;
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .timeline-legend {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+      }
+
+      .dot-score {
+        background: var(--accent);
+      }
+
+      .dot-motion {
+        background: var(--signal-motion);
+      }
+
+      .dot-audio {
+        background: var(--signal-audio);
+      }
+
+      .timeline-track {
+        position: relative;
+        width: 100%;
+        height: 98px;
+        border-radius: var(--radius-sm);
+        overflow: hidden;
+        border: 1px solid var(--border-strong);
+        background: #0a0c10;
+        cursor: crosshair;
+        user-select: none;
+        touch-action: none;
+      }
+
+      .timeline-filmstrip {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0.48;
+        pointer-events: none;
+      }
+
+      .timeline-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+
+      .selection-window {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        background: rgba(245, 158, 11, 0.14);
+        border-top: 2px solid var(--accent);
+        border-bottom: 2px solid var(--accent);
+        border-left: 3px solid var(--accent);
+        border-right: 3px solid var(--accent);
+        cursor: grab;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding-top: 4px;
+      }
+
+      .selection-window:active {
+        cursor: grabbing;
+        background: rgba(245, 158, 11, 0.22);
+      }
+
+      .win-tag {
+        background: var(--accent);
+        color: var(--accent-text);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 4px;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+
+      .win-handle {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 3px;
+        height: 22px;
+        background: #ffffff;
+        border-radius: 2px;
+        opacity: 0.85;
+        pointer-events: none;
+      }
+
+      .win-handle-left {
+        left: 2px;
+      }
+
+      .win-handle-right {
+        right: 2px;
+      }
+
+      .playhead-cursor {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: #ffffff;
+        box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+        pointer-events: none;
+        left: 0%;
+      }
+
+      .timeline-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .breakdown-text {
+        font-family: var(--font-mono);
+        color: var(--text-secondary);
+      }
+
+      /* Stage Export Footer */
+      .stage-export-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+      }
+
+      .per-clip-seconds {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .active-export-meta {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .export-info-text {
+        font-size: 12px;
+        color: #6ee7b7;
+      }
+
+      /* Right Queue Panel */
+      .queue-pane {
+        background: var(--bg-panel);
+        border-left: 1px solid var(--border-subtle);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+
+      .queue-pane.is-dragover {
+        background: #191d27;
+        box-shadow: inset 0 0 0 2px var(--accent);
+      }
+
+      .queue-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .queue-heading {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+      }
+
+      .queue-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .queue-progress {
+        padding: 10px 16px;
+        background: var(--bg-surface);
+        border-bottom: 1px solid var(--border-subtle);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .progress-text-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .progress-track {
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--bg-panel);
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        background: var(--accent);
+        transition: width 150ms ease-out;
+      }
+
+      .queue-empty {
+        padding: 36px 20px;
+        text-align: center;
+        color: var(--text-secondary);
+        font-size: 13px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .queue-empty p {
+        margin: 0;
+      }
+
+      .queue-list {
+        list-style: none;
+        margin: 0;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow-y: auto;
+        flex: 1 1 auto;
+      }
+
+      .queue-row {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        cursor: pointer;
+        transition: border-color 150ms ease-out, background 150ms ease-out;
+      }
+
+      .queue-row:hover {
+        background: var(--bg-surface-hover);
+        border-color: var(--border-strong);
+      }
+
+      .queue-row.is-selected {
+        border-color: var(--accent);
+        background: #222633;
+      }
+
+      .queue-row-top {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .queue-thumb {
+        width: 72px;
+        height: 44px;
+        border-radius: 5px;
+        object-fit: cover;
+        background: #090b0f;
+        border: 1px solid var(--border-subtle);
+        flex-shrink: 0;
+      }
+
+      .queue-row-info {
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .queue-row-name {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .queue-row-sub {
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--text-secondary);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .queue-row-bottom {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(56, 64, 86, 0.45);
+      }
+
+      .row-sec-control {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .row-sec-input {
+        width: 46px;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-strong);
+        border-radius: 5px;
+        padding: 2px 5px;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        text-align: right;
+        color: var(--text-primary);
+      }
+
+      .row-sec-input:focus {
+        border-color: var(--accent);
+        outline: none;
+      }
+
+      .row-status-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--bg-panel);
+        border: 1px solid var(--border-subtle);
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .status-pill.is-done {
+        background: var(--success-soft);
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
+
+      .status-pill.is-busy {
+        background: var(--accent-soft);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: var(--accent);
+      }
+
+      .status-pill.is-error {
+        background: var(--danger-soft);
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #fca5a5;
+      }
+
+      .row-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .queue-footer {
+        padding: 10px 16px;
+        border-top: 1px solid var(--border-subtle);
+        background: var(--bg-panel);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .exported-count {
+        font-weight: 600;
+        color: var(--text-primary);
+        white-space: nowrap;
+      }
+
+      @media (max-width: 1120px) {
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+
+        .queue-pane {
+          border-left: none;
+          border-top: 1px solid var(--border-subtle);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <h1 class="brand-title">精華短片快剪工具</h1>
+          <span id="headerClipBadge" class="badge tabular">0 支影片</span>
+          <span id="formatBadge" class="badge badge-accent">偵測輸出格式中</span>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="control-group" role="group" aria-label="統一輸出秒數設定">
+            <span class="control-label">輸出秒數</span>
+            <div class="preset-pills" id="presetPills">
+              <button type="button" class="pill-btn" data-seconds="1.5">1.5 秒</button>
+              <button type="button" class="pill-btn is-active" data-seconds="2">2 秒</button>
+              <button type="button" class="pill-btn" data-seconds="3">3 秒</button>
+              <button type="button" class="pill-btn" data-seconds="5">5 秒</button>
+              <button type="button" class="pill-btn" data-seconds="10">10 秒</button>
+            </div>
+            <div class="inline-input-wrap">
+              <input
+                id="globalSecondsInput"
+                class="num-input tabular"
+                type="number"
+                min="0.5"
+                max="120"
+                step="0.5"
+                value="2"
+                aria-label="自訂輸出秒數"
+              />
+              <span class="unit-label">秒</span>
+            </div>
+            <button id="applyAllSecondsBtn" type="button" class="btn btn-secondary btn-sm">
+              套用秒數至全部
+            </button>
+          </div>
+
+          <div class="control-group" role="group" aria-label="精華挑選偏好">
+            <span class="control-label">挑選偏好</span>
+            <div class="segmented" id="strategyControl">
+              <button type="button" class="seg-btn is-active" data-strategy="balanced" aria-pressed="true">
+                綜合
+              </button>
+              <button type="button" class="seg-btn" data-strategy="motion" aria-pressed="false">
+                動態
+              </button>
+              <button type="button" class="seg-btn" data-strategy="audio" aria-pressed="false">
+                聲音
+              </button>
+              <button type="button" class="seg-btn" data-strategy="visual" aria-pressed="false">
+                質感
+              </button>
+            </div>
+          </div>
+
+          <div class="control-group" role="group" aria-label="輸出選項">
+            <label class="select-wrap" aria-label="輸出解析度">
+              <span class="control-label">畫質</span>
+              <select id="qualitySelect" class="select-input">
+                <option value="original">原始畫質</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+              </select>
+            </label>
+            <label class="inline-input-wrap" title="將於同資料夾內自動建立此子資料夾存放輸出影片">
+              <span class="unit-label">子資料夾</span>
+              <input
+                id="subFolderInput"
+                class="text-input"
+                type="text"
+                value="highlights_2s"
+                aria-label="輸出子資料夾名稱"
+              />
+            </label>
+            <button id="chooseOutputDirBtn" type="button" class="btn btn-secondary btn-sm">
+              設定輸出資料夾
+            </button>
+            <label class="toggle-wrap" title="勾選後全部影片輸出時皆移除背景音效，亦可於清單個別勾選">
+              <input id="muteAllCheckbox" type="checkbox" checked />
+              <span>全部移除音效</span>
+            </label>
+            <label class="toggle-wrap" title="在短片頭尾加入 0.25 秒淡入與淡出">
+              <input id="fadeCheckbox" type="checkbox" />
+              <span>柔和淡入淡出</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="batchExportBtn" type="button" class="btn btn-primary" disabled>
+            一鍵批次輸出全部
+          </button>
+          <button id="downloadAllSeparateBtn" type="button" class="btn btn-secondary" disabled>
+            分別下載全部
+          </button>
+          <button id="downloadZipBtn" type="button" class="btn btn-secondary" disabled>
+            打包下載 ZIP
+          </button>
+        </div>
+      </header>
+
+      <div id="statusBanner" class="status-banner is-hidden" role="status" aria-live="polite">
+        <span id="statusBannerText"></span>
+        <button id="dismissBannerBtn" type="button" class="btn btn-ghost btn-sm" aria-label="關閉訊息">
+          關閉
+        </button>
+      </div>
+
+      <main class="workspace">
+        <section class="stage-pane" aria-label="影片預覽與精華時間軸">
+          <input
+            id="fileInput"
+            type="file"
+            accept="video/*,.mov,.mp4,.m4v,.mkv,.webm,.avi"
+            multiple
+            hidden
+          />
+          <input
+            id="folderFallbackInput"
+            type="file"
+            webkitdirectory
+            multiple
+            hidden
+          />
+
+          <div id="emptyState" class="empty-stage">
+            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="選取或拖曳多支影片">
+              <h2 class="dropzone-title">選取多支影片，指定秒數一鍵輸出至同層子資料夾</h2>
+              <p class="dropzone-desc">
+                點擊「選擇影片資料夾」可直接讀入整個資料夾的影片，並於同資料夾內自動建立子資料夾分別輸出；也可拖曳或選取多支影片後一鍵批次輸出。全部於本機離線完成，不依賴任何套件。
+              </p>
+              <div class="dropzone-actions">
+                <button id="pickFolderBtn" type="button" class="btn btn-primary">
+                  選擇影片資料夾（自動輸出至同層子資料夾）
+                </button>
+                <button id="pickFilesBtn" type="button" class="btn btn-secondary">
+                  選取多支影片
+                </button>
+              </div>
+              <p class="dropzone-hint">
+                支援瀏覽器可播放的 MP4、MOV、M4V、WebM 格式；Chrome / Edge 支援直接寫入同層子資料夾，其餘瀏覽器自動逐一下載並提供含子資料夾的 ZIP
+              </p>
+            </div>
+          </div>
+
+          <div id="inspectorStage" class="inspector-stage is-hidden">
+            <div class="stage-header">
+              <div class="stage-title-block">
+                <h2 id="activeVideoName" class="stage-filename"></h2>
+                <p id="activeVideoMeta" class="stage-meta tabular"></p>
+              </div>
+              <div class="segmented" role="group" aria-label="播放器檢視模式">
+                <button
+                  id="modeOriginalBtn"
+                  type="button"
+                  class="seg-btn is-active"
+                  aria-pressed="true"
+                >
+                  原片預覽
+                </button>
+                <button
+                  id="modeExportedBtn"
+                  type="button"
+                  class="seg-btn"
+                  aria-pressed="false"
+                  disabled
+                >
+                  已輸出精華
+                </button>
+              </div>
+            </div>
+
+            <div id="videoViewport" class="video-viewport">
+              <video id="playerVideo" class="player-video" playsinline preload="metadata"></video>
+              <div id="subtitlePreviewStage" class="subtitle-preview-stage is-hidden">
+                <div
+                  id="subtitlePreviewBox"
+                  class="subtitle-preview-box style-box"
+                  title="可直接拖曳移動字幕區塊位置"
+                ></div>
+              </div>
+            </div>
+
+            <div class="transport-bar">
+              <div class="transport-buttons">
+                <button id="playHighlightBtn" type="button" class="btn btn-primary btn-sm">
+                  播放精華片段
+                </button>
+                <button id="playFullBtn" type="button" class="btn btn-secondary btn-sm">
+                  播放完整原片
+                </button>
+                <button id="resetAutoBtn" type="button" class="btn btn-secondary btn-sm">
+                  重設為自動精華
+                </button>
+              </div>
+              <div class="transport-readout tabular">
+                <span id="timecodeRange">0.00 秒 → 0.00 秒</span>
+                <span class="readout-sep">·</span>
+                <span id="timecodeDuration" class="readout-highlight">輸出 0.00 秒</span>
+                <span class="readout-sep">·</span>
+                <span id="playheadTimeText" class="readout-muted">目前 0.00 秒</span>
+              </div>
+            </div>
+
+            <div class="timeline-card">
+              <div class="timeline-card-head">
+                <div class="timeline-score-group">
+                  <span id="scoreBadge" class="score-badge tabular">精華評分 0 分</span>
+                  <span id="reasonText" class="reason-text">分析完成</span>
+                  <span id="clampedBadge" class="warn-badge is-hidden">原片短於目標秒數，已完整保留</span>
+                </div>
+                <div class="timeline-legend">
+                  <span class="legend-item"><span class="dot dot-score"></span>綜合熱度</span>
+                  <span class="legend-item"><span class="dot dot-motion"></span>畫面動態</span>
+                  <span class="legend-item" id="legendAudio"><span class="dot dot-audio"></span>聲音能量</span>
+                </div>
+              </div>
+
+              <div
+                id="timelineTrack"
+                class="timeline-track"
+                title="左右拖曳橘色框調整精華起訖點，Shift + 點擊可快速定位"
+              >
+                <img id="timelineFilmstrip" class="timeline-filmstrip" alt="影片縮圖時間軸" draggable="false" />
+                <canvas id="energyCanvas" class="timeline-canvas"></canvas>
+                <div
+                  id="selectionWindow"
+                  class="selection-window"
+                  role="slider"
+                  aria-label="精華區間位置"
+                  tabindex="0"
+                >
+                  <span class="win-handle win-handle-left" aria-hidden="true"></span>
+                  <span id="selectionWindowTag" class="win-tag tabular"></span>
+                  <span class="win-handle win-handle-right" aria-hidden="true"></span>
+                </div>
+                <div id="playheadCursor" class="playhead-cursor" aria-hidden="true"></div>
+              </div>
+
+              <div class="timeline-foot">
+                <span>
+                  左右拖曳高亮框即可微調精華位置，Shift + 點擊可快速定位；空白鍵切換播放，上下鍵切換影片
+                </span>
+                <span id="breakdownText" class="breakdown-text tabular"></span>
+              </div>
+            </div>
+
+            <div class="subtitle-card">
+              <div class="subtitle-card-head">
+                <div class="subtitle-card-title">
+                  <label class="toggle-wrap" title="開啟後會在預覽與輸出短片中疊加自訂字幕區塊">
+                    <input id="subtitleEnabledCheckbox" type="checkbox" checked />
+                    <span class="control-label">字幕資訊區塊</span>
+                  </label>
+                  <span id="clipGpsBadge" class="badge">尚未讀取地點</span>
+                </div>
+                <div class="subtitle-card-styles">
+                  <label class="select-wrap" aria-label="字幕字體大小">
+                    <span class="control-label">字級</span>
+                    <select id="subtitleSizeSelect" class="select-input">
+                      <option value="2.6">小</option>
+                      <option value="3.4" selected>中</option>
+                      <option value="4.4">大</option>
+                    </select>
+                  </label>
+                  <label class="select-wrap" aria-label="字幕背景風格">
+                    <span class="control-label">樣式</span>
+                    <select id="subtitleStyleSelect" class="select-input">
+                      <option value="box" selected>深色半透明底</option>
+                      <option value="shadow">純白字加陰影</option>
+                      <option value="cinema">極簡電影條</option>
+                    </select>
+                  </label>
+                  <label class="select-wrap" aria-label="字幕排列方式">
+                    <span class="control-label">排列</span>
+                    <select id="subtitleLayoutSelect" class="select-input">
+                      <option value="single" selected>單行橫排</option>
+                      <option value="double">雙行分層</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div id="subtitleConfigBody" class="subtitle-body">
+                <div class="subtitle-fields-row" role="group" aria-label="挑選要顯示於字幕區塊的資訊">
+                  <span class="control-label">顯示資訊</span>
+                  <label class="toggle-wrap">
+                    <input id="subShowCity" type="checkbox" checked />
+                    <span>城市名稱</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowCountry" type="checkbox" />
+                    <span>國家</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowDate" type="checkbox" checked />
+                    <span>日期</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowTime" type="checkbox" checked />
+                    <span>時間</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowSeconds" type="checkbox" />
+                    <span>含秒數</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowDevice" type="checkbox" />
+                    <span>裝置型號</span>
+                  </label>
+                  <label class="toggle-wrap">
+                    <input id="subShowCustom" type="checkbox" />
+                    <span>自訂文字</span>
+                  </label>
+                </div>
+
+                <div class="subtitle-layout-grid">
+                  <div class="pos-grid" id="subtitlePosGrid" role="group" aria-label="快速選擇字幕位置">
+                    <button type="button" class="pos-btn" data-pos="tl">左上</button>
+                    <button type="button" class="pos-btn" data-pos="tc">中上</button>
+                    <button type="button" class="pos-btn" data-pos="tr">右上</button>
+                    <button type="button" class="pos-btn" data-pos="ml">左中</button>
+                    <button type="button" class="pos-btn" data-pos="mc">正中</button>
+                    <button type="button" class="pos-btn" data-pos="mr">右中</button>
+                    <button type="button" class="pos-btn is-active" data-pos="bl">左下</button>
+                    <button type="button" class="pos-btn" data-pos="bc">中下</button>
+                    <button type="button" class="pos-btn" data-pos="br">右下</button>
+                  </div>
+                  <div class="subtitle-sliders">
+                    <label class="slider-row">
+                      <span>水平位置</span>
+                      <input id="subtitleXRange" type="range" min="2" max="98" step="1" value="4" />
+                      <span id="subtitleXVal" class="slider-val tabular">4%</span>
+                    </label>
+                    <label class="slider-row">
+                      <span>垂直位置</span>
+                      <input id="subtitleYRange" type="range" min="4" max="96" step="1" value="93" />
+                      <span id="subtitleYVal" class="slider-val tabular">93%</span>
+                    </label>
+                    <span class="timeline-tip">
+                      點選左側九宮格或拉動滑桿，亦可直接在上方影片預覽畫面上拖曳字幕區塊
+                    </span>
+                  </div>
+                </div>
+
+                <div class="subtitle-clip-edits">
+                  <label class="clip-field">
+                    <span class="clip-field-label">城市</span>
+                    <input id="clipCityInput" class="clip-text-input" type="text" placeholder="無 GPS 可手動填" />
+                  </label>
+                  <label class="clip-field">
+                    <span class="clip-field-label">國家</span>
+                    <input id="clipCountryInput" class="clip-text-input" type="text" placeholder="例如：日本" />
+                  </label>
+                  <label class="clip-field">
+                    <span class="clip-field-label">日期</span>
+                    <input id="clipDateInput" class="clip-text-input is-mono tabular" type="text" placeholder="2026/11/14" />
+                  </label>
+                  <label class="clip-field">
+                    <span class="clip-field-label">時間</span>
+                    <input id="clipTimeInput" class="clip-text-input is-mono tabular" type="text" placeholder="07:14:15" />
+                  </label>
+                  <label class="clip-field">
+                    <span class="clip-field-label">自訂文字</span>
+                    <input id="clipCustomTextInput" class="clip-text-input is-wide" type="text" placeholder="例如：東京自由行" />
+                  </label>
+                  <button
+                    id="fillMissingCityBtn"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    title="將這支影片的城市與國家套用到清單內沒有 GPS 地點的其他影片"
+                  >
+                    補齊無地點影片
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage-export-footer">
+              <div class="per-clip-seconds">
+                <label for="activeSecondsInput" class="control-label">此影片輸出秒數</label>
+                <div class="inline-input-wrap">
+                  <input
+                    id="activeSecondsInput"
+                    class="num-input tabular"
+                    type="number"
+                    min="0.5"
+                    max="120"
+                    step="0.5"
+                    value="2"
+                  />
+                  <span class="unit-label">秒</span>
+                </div>
+                <label class="select-wrap" aria-label="此影片播放速度">
+                  <span class="control-label">速度</span>
+                  <select id="activeSpeedSelect" class="select-input">
+                    <option value="1">原速 1×</option>
+                    <option value="0.5">慢動作 0.5×</option>
+                    <option value="0.25">慢動作 0.25×</option>
+                    <option value="0.125">極致慢動作 0.125×</option>
+                  </select>
+                </label>
+                <label class="toggle-wrap" title="輸出此支短片時移除原片背景音效">
+                  <input id="activeMuteCheckbox" type="checkbox" />
+                  <span>移除此片音效</span>
+                </label>
+                <button id="exportSingleBtn" type="button" class="btn btn-primary btn-sm">
+                  單獨輸出此精華短片
+                </button>
+              </div>
+
+              <div id="activeExportMeta" class="active-export-meta is-hidden">
+                <span id="activeExportInfo" class="export-info-text tabular"></span>
+                <a id="activeDownloadLink" class="btn btn-success btn-sm" href="#" download>
+                  下載短片
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside id="queuePane" class="queue-pane" aria-label="多支影片清單">
+          <div class="queue-header">
+            <h2 id="queueHeading" class="queue-heading tabular">影片清單 (0)</h2>
+            <div class="queue-header-actions">
+              <button id="pickFolderQueueBtn" type="button" class="btn btn-secondary btn-sm">
+                選擇資料夾
+              </button>
+              <button id="addMoreBtn" type="button" class="btn btn-secondary btn-sm">
+                新增影片
+              </button>
+              <button id="clearQueueBtn" type="button" class="btn btn-ghost btn-sm" disabled>
+                清空
+              </button>
+            </div>
+          </div>
+
+          <div id="queueProgressBox" class="queue-progress is-hidden">
+            <div class="progress-text-row">
+              <span id="queueProgressLabel">處理中...</span>
+              <span id="queueProgressCount" class="tabular">0 / 0</span>
+            </div>
+            <div class="progress-track">
+              <div id="queueProgressFill" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div id="queueEmptyHint" class="queue-empty">
+            <p>尚未加入任何影片。</p>
+            <p>可拖曳多個檔案到此清單區，或點擊上方「新增影片」。</p>
+          </div>
+
+          <ul id="queueList" class="queue-list" role="listbox" aria-label="已載入的影片"></ul>
+
+          <div class="queue-footer">
+            <span id="outputTargetLabel">輸出目標：尚未指定資料夾（將自動逐一下載）</span>
+            <span id="exportedCountLabel" class="exported-count tabular">已輸出 0 / 0 支</span>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+# 個人測試影片與影音檔案（避免外洩 GPS 與個人影像）
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.m4v
+*.M4V
+*.mkv
+*.MKV
+*.webm
+*.WEBM
+*.avi
+*.AVI
+
+# 本機不公開資料夾與原版備份
+ai不讀取此/
+ai_tool_*.html
+
+# 系統與編輯器暫存檔
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# 機密與環境變數檔案
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.secret
+secrets.*
