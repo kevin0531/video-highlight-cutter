@@ -41,6 +41,7 @@
     previewMode: 'original',
     loopHighlight: true,
     isBusy: false,
+    combinedExportResult: null,
     exportingProgress: new Map(),
     errorById: new Map(),
     dragState: null,
@@ -3291,6 +3292,795 @@
     return exportWithMediaRecorder(video, opts, onProgress);
   }
 
+  function drawVideoFrameContain(ctx, recVideo, dstW, dstH) {
+    const srcW = recVideo.videoWidth || dstW;
+    const srcH = recVideo.videoHeight || dstH;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, dstW, dstH);
+    const scale = Math.min(dstW / srcW, dstH / srcH);
+    const dw = Math.round(srcW * scale);
+    const dh = Math.round(srcH * scale);
+    const dx = Math.floor((dstW - dw) / 2);
+    const dy = Math.floor((dstH - dh) / 2);
+    ctx.drawImage(recVideo, dx, dy, dw, dh);
+  }
+
+  async function encodeCombinedAudioAac(segments) {
+    const hasAnyAudio = segments.some((s) => !s.muteAudio);
+    if (!hasAnyAudio) return null;
+    if (typeof window.AudioEncoder !== 'function' || typeof window.AudioData !== 'function') {
+      return null;
+    }
+    const audioCtx = ensureAudioContext();
+    if (!audioCtx) return null;
+
+    const sr = 48000;
+    const channels = 2;
+    const cfg = {
+      codec: 'mp4a.40.2',
+      sampleRate: sr,
+      numberOfChannels: channels,
+      bitrate: 192000,
+    };
+    try {
+      const support = await AudioEncoder.isConfigSupported(cfg);
+      if (!support || !support.supported) return null;
+    } catch {
+      return null;
+    }
+
+    const segSampleCounts = segments.map((s) => Math.max(1, Math.round(s.outDuration * sr)));
+    const totalOutSamples = segSampleCounts.reduce((acc, n) => acc + n, 0);
+    if (totalOutSamples < 512) return null;
+
+    const outLeft = new Float32Array(totalOutSamples);
+    const outRight = new Float32Array(totalOutSamples);
+    let writeOffset = 0;
+    let decodedAny = false;
+
+    for (let idx = 0; idx < segments.length; idx++) {
+      const seg = segments[idx];
+      const segLen = segSampleCounts[idx];
+      if (!seg.muteAudio && seg.file && seg.file.size <= MAX_AUDIO_DECODE_BYTES) {
+        try {
+          const raw = await seg.file.arrayBuffer();
+          const audioBuf = await Promise.race([
+            audioCtx.decodeAudioData(raw),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('audio decode timeout')), 5000)
+            ),
+          ]);
+          const srcSr = audioBuf.sampleRate;
+          const srcChCount = audioBuf.numberOfChannels;
+          if (srcChCount > 0 && audioBuf.length > 0) {
+            const srcL = audioBuf.getChannelData(0);
+            const srcR = srcChCount > 1 ? audioBuf.getChannelData(1) : srcL;
+            const safeSpeed = Math.max(0.1, Math.min(2, Number(seg.speed) || 1));
+            const startSrcSample = Math.max(0, Math.min(audioBuf.length - 1, seg.start * srcSr));
+            const stepPerOutSample = (srcSr / sr) * safeSpeed;
+            const fadeSamples = seg.useFade
+              ? Math.min(Math.floor(0.25 * sr), Math.floor(segLen / 3))
+              : 0;
+
+            for (let i = 0; i < segLen; i++) {
+              const fPos = startSrcSample + i * stepPerOutSample;
+              if (fPos >= audioBuf.length - 1) break;
+              const i0 = Math.floor(fPos);
+              const i1 = Math.min(audioBuf.length - 1, i0 + 1);
+              const frac = fPos - i0;
+              let sL = (srcL[i0] || 0) * (1 - frac) + (srcL[i1] || 0) * frac;
+              let sR = (srcR[i0] || 0) * (1 - frac) + (srcR[i1] || 0) * frac;
+              if (fadeSamples > 0) {
+                let gain = 1;
+                if (i < fadeSamples) gain = i / fadeSamples;
+                else if (i > segLen - fadeSamples) gain = Math.max(0, (segLen - i) / fadeSamples);
+                sL *= gain;
+                sR *= gain;
+              }
+              outLeft[writeOffset + i] = sL;
+              outRight[writeOffset + i] = sR;
+            }
+            decodedAny = true;
+          }
+        } catch {
+          /* keep silence for this segment */
+        }
+      }
+      writeOffset += segLen;
+    }
+
+    if (!decodedAny) return null;
+
+    const audioSamples = [];
+    let ascBytes = null;
+    let encError = null;
+    const encoder = new AudioEncoder({
+      output: (chunk, meta) => {
+        if (!ascBytes && meta?.decoderConfig?.description) {
+          const desc = meta.decoderConfig.description;
+          ascBytes =
+            desc instanceof Uint8Array
+              ? new Uint8Array(desc)
+              : new Uint8Array(desc.buffer || desc);
+        }
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        audioSamples.push({ data, durationTicks: 1024 });
+      },
+      error: (err) => {
+        encError = err;
+      },
+    });
+
+    encoder.configure(cfg);
+    const frameSize = 1024;
+    for (let offset = 0; offset < totalOutSamples; offset += frameSize) {
+      if (encError) break;
+      const count = Math.min(frameSize, totalOutSamples - offset);
+      const planar = new Float32Array(count * channels);
+      planar.set(outLeft.subarray(offset, offset + count), 0);
+      planar.set(outRight.subarray(offset, offset + count), count);
+      const audioData = new AudioData({
+        format: 'f32-planar',
+        sampleRate: sr,
+        numberOfFrames: count,
+        numberOfChannels: channels,
+        timestamp: Math.round((offset / sr) * 1000000),
+        data: planar,
+      });
+      encoder.encode(audioData);
+      audioData.close();
+    }
+
+    await encoder.flush();
+    encoder.close();
+    if (encError || audioSamples.length === 0) return null;
+
+    return {
+      audioSamples,
+      audioSampleRate: sr,
+      audioChannels: channels,
+      audioSpecificConfig: ascBytes || buildAudioSpecificConfig(sr, channels),
+      audioBitrate: 192000,
+    };
+  }
+
+  async function exportCombinedWithWebCodecs(videos, opts, onProgress) {
+    if (
+      typeof window.VideoEncoder !== 'function' ||
+      typeof window.VideoFrame !== 'function'
+    ) {
+      throw new Error('WebCodecs 不可用');
+    }
+
+    const first = videos[0];
+    const dims = computeTargetDimensions(first.meta.width, first.meta.height, opts.quality);
+    const pixels = dims.width * dims.height;
+    let maxEffFps = 30;
+    for (const v of videos) {
+      const info = computeEffectiveOutputFps(v.meta.fps || 30, v.speed || 1);
+      if (info.fps > maxEffFps) maxEffFps = info.fps;
+    }
+    const targetFps = maxEffFps >= 48 ? 60 : 30;
+    const videoTimescale = 360000;
+    const exactTicks360k = Math.round(videoTimescale / targetFps);
+    const frameDurationUs = Math.round(1000000 / targetFps);
+    const fpsBitrateScale = Math.max(1, Math.min(2.0, targetFps / 30));
+    const baseBitrate =
+      pixels >= 1920 * 1080 ? 12000000 : pixels >= 1280 * 720 ? 7000000 : 4000000;
+    const bitrate = Math.round(baseBitrate * fpsBitrateScale);
+
+    const encCfg = await pickVideoEncoderConfig(dims.width, dims.height, bitrate, targetFps);
+    if (!encCfg) {
+      throw new Error('找不到支援的 H.264 硬體編碼設定');
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    const rawVideoChunks = [];
+    let avcC = null;
+    let encErr = null;
+
+    const videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        if (!avcC && meta?.decoderConfig?.description) {
+          const desc = meta.decoderConfig.description;
+          avcC =
+            desc instanceof Uint8Array
+              ? new Uint8Array(desc)
+              : new Uint8Array(desc.buffer || desc);
+        }
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        rawVideoChunks.push({
+          data,
+          timestampUs: chunk.timestamp,
+          isKey: chunk.type === 'key',
+        });
+      },
+      error: (err) => {
+        encErr = err;
+      },
+    });
+
+    const audioSegments = [];
+    let timelineOffsetUs = 0;
+    let lastEncodedTsUs = -1;
+    let totalFrameCount = 0;
+    const keyInterval = Math.max(15, targetFps);
+
+    try {
+      videoEncoder.configure(encCfg);
+
+      for (let clipIdx = 0; clipIdx < videos.length; clipIdx++) {
+        if (encErr) throw encErr;
+        const video = videos[clipIdx];
+        const safeSpeed = Math.max(0.1, Math.min(2, Number(video.speed) || 1));
+        const start = video.selection.start;
+        const end = round2(Math.min(video.meta.duration, start + video.selection.duration));
+        const sourceDuration = Math.max(0.1, round2(end - start));
+        const outputDuration = Math.max(0.25, round2(sourceDuration / safeSpeed));
+        const sourceFps = video.meta.fps || 30;
+        const useFade = Boolean(opts.fade) && outputDuration >= 1.0;
+
+        onProgress({
+          clipIndex: clipIdx,
+          totalClips: videos.length,
+          clipName: video.name,
+          pct: Math.round((clipIdx / videos.length) * 90),
+        });
+
+        const recVideo = createHiddenVideoEl(true);
+        let firstMediaTime = null;
+        let lastMediaTime = -1;
+        let clipFrameCount = 0;
+        let clipLastOutSec = 0;
+
+        try {
+          const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
+            recVideo,
+            PROBE_TIMEOUT_MS,
+            `無法載入影片「${video.name}」進行合併`,
+            `載入影片「${video.name}」逾時`
+          );
+          attachAndLoadVideo(recVideo, {
+            url: video.objectUrl,
+            mime: inferVideoMime(video.file),
+            useSourceTag: IS_IOS,
+          });
+          triggerInitialLoad();
+          await readyPromise;
+          await seekVideo(recVideo, start, 6000);
+
+          const minDecodeRate = IS_IOS ? (sourceFps <= 35 ? 0.5 : 0.25) : 0.0625;
+          const decodeRate = Math.max(
+            minDecodeRate,
+            Math.min(sourceDuration <= 6 ? 0.5 : 0.7, Math.round((16 / sourceFps) * 160) / 160)
+          );
+          recVideo.playbackRate = decodeRate;
+
+          const effectiveSrcFpsNeeded = targetFps / safeSpeed;
+          const minSourceGapSec =
+            sourceFps > effectiveSrcFpsNeeded * 1.15
+              ? (1 / effectiveSrcFpsNeeded) * 0.85
+              : Math.min(0.002, (1 / sourceFps) * 0.45);
+          let lastProgressTs = 0;
+
+          const encodeFrame = (mediaTime) => {
+            if (encErr) return;
+            if (firstMediaTime === null) firstMediaTime = mediaTime;
+            const relSrcSec = Math.max(0, mediaTime - firstMediaTime);
+            const relOutSec = relSrcSec / safeSpeed;
+            let tsUs = timelineOffsetUs + Math.round(relOutSec * 1000000);
+            if (tsUs <= lastEncodedTsUs) {
+              tsUs = lastEncodedTsUs + Math.max(1000, Math.round(frameDurationUs / 2));
+            }
+            lastEncodedTsUs = tsUs;
+            clipLastOutSec = Math.max(clipLastOutSec, relOutSec);
+
+            if (useFade) {
+              ctx.fillStyle = '#000000';
+              ctx.fillRect(0, 0, dims.width, dims.height);
+              let alpha = 1.0;
+              if (relOutSec < 0.25) alpha = Math.max(0, relOutSec / 0.25);
+              else if (relOutSec > outputDuration - 0.25)
+                alpha = Math.max(0, (outputDuration - relOutSec) / 0.25);
+              ctx.globalAlpha = alpha;
+              drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+              if (opts.subtitle) {
+                drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+              }
+              ctx.globalAlpha = 1.0;
+            } else {
+              drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+              if (opts.subtitle) {
+                drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+              }
+            }
+
+            const vf = new VideoFrame(canvas, { timestamp: tsUs });
+            const keyFrame = clipFrameCount === 0 || totalFrameCount % keyInterval === 0;
+            videoEncoder.encode(vf, { keyFrame });
+            vf.close();
+            clipFrameCount++;
+            totalFrameCount++;
+            lastMediaTime = mediaTime;
+
+            const nowTs = performance.now();
+            if (nowTs - lastProgressTs >= 180) {
+              lastProgressTs = nowTs;
+              const clipFrac = Math.max(0, Math.min(1, relSrcSec / sourceDuration));
+              const pct = Math.round(((clipIdx + clipFrac) / videos.length) * 90);
+              onProgress({
+                clipIndex: clipIdx,
+                totalClips: videos.length,
+                clipName: video.name,
+                pct,
+              });
+            }
+          };
+
+          await new Promise((resolve, reject) => {
+            let done = false;
+            let rvfcId = null;
+            let rafId = null;
+            let safetyTimer = null;
+
+            const finish = () => {
+              if (done) return;
+              done = true;
+              if (rvfcId !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
+                recVideo.cancelVideoFrameCallback(rvfcId);
+              }
+              if (rafId !== null) cancelAnimationFrame(rafId);
+              if (safetyTimer !== null) clearTimeout(safetyTimer);
+              recVideo.pause();
+              resolve();
+            };
+
+            const step = (_now, metadata) => {
+              if (done) return;
+              if (encErr) {
+                finish();
+                return;
+              }
+              const mt =
+                metadata && typeof metadata.mediaTime === 'number'
+                  ? metadata.mediaTime
+                  : recVideo.currentTime;
+
+              if (mt >= start - 0.02 && (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec)) {
+                if (mt <= end + 0.008) {
+                  encodeFrame(mt);
+                }
+              }
+
+              if (mt >= end - 0.004 || recVideo.ended) {
+                finish();
+                return;
+              }
+
+              if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                rvfcId = recVideo.requestVideoFrameCallback(step);
+              } else {
+                rafId = requestAnimationFrame(() => step(performance.now(), null));
+              }
+            };
+
+            recVideo.addEventListener('ended', finish, { once: true });
+            const maxWallMs = Math.ceil((sourceDuration / decodeRate + 5.0) * 1000);
+            safetyTimer = setTimeout(finish, maxWallMs);
+
+            recVideo
+              .play()
+              .then(() => {
+                if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                  rvfcId = recVideo.requestVideoFrameCallback(step);
+                } else {
+                  rafId = requestAnimationFrame(() => step(performance.now(), null));
+                }
+              })
+              .catch((err) => {
+                done = true;
+                clearTimeout(safetyTimer);
+                reject(err);
+              });
+          });
+        } finally {
+          destroyHiddenVideoEl(recVideo);
+        }
+
+        const actualClipOutSec = Math.max(
+          frameDurationUs / 1000000,
+          clipLastOutSec + frameDurationUs / 1000000
+        );
+        const actualStart = firstMediaTime !== null ? firstMediaTime : start;
+        const actualEnd = Math.max(
+          actualStart + 0.1,
+          lastMediaTime > actualStart ? lastMediaTime + 1 / sourceFps : end
+        );
+        audioSegments.push({
+          file: video.file,
+          start: actualStart,
+          end: actualEnd,
+          outDuration: actualClipOutSec,
+          speed: safeSpeed,
+          muteAudio: Boolean(video.muteAudio),
+          useFade,
+        });
+        timelineOffsetUs = Math.max(
+          lastEncodedTsUs + frameDurationUs,
+          timelineOffsetUs + Math.round(actualClipOutSec * 1000000)
+        );
+      }
+
+      await videoEncoder.flush();
+      if (encErr) throw encErr;
+      if (rawVideoChunks.length < 2 || !avcC) {
+        throw new Error('合併輸出影格不足或缺少 avcC');
+      }
+
+      const maxTicksPerFrame = Math.round(videoTimescale * 0.5);
+      const videoSamples = rawVideoChunks.map((chunk, i) => {
+        let durationTicks = exactTicks360k;
+        if (i < rawVideoChunks.length - 1) {
+          const diffUs = rawVideoChunks[i + 1].timestampUs - chunk.timestampUs;
+          if (diffUs > 0) {
+            durationTicks = Math.max(
+              1,
+              Math.min(maxTicksPerFrame, Math.round((diffUs / 1000000) * videoTimescale))
+            );
+          }
+        }
+        return {
+          data: chunk.data,
+          durationTicks,
+          isKey: chunk.isKey,
+        };
+      });
+
+      onProgress({
+        clipIndex: videos.length - 1,
+        totalClips: videos.length,
+        clipName: '音訊合併與封裝 MP4',
+        pct: 94,
+      });
+
+      const audioTrack = await encodeCombinedAudioAac(audioSegments);
+      const mp4Bytes = buildMp4Bytes({
+        width: dims.width,
+        height: dims.height,
+        videoTimescale,
+        videoSamples,
+        avcC,
+        audioSamples: audioTrack ? audioTrack.audioSamples : [],
+        audioSampleRate: audioTrack ? audioTrack.audioSampleRate : 48000,
+        audioChannels: audioTrack ? audioTrack.audioChannels : 2,
+        audioSpecificConfig: audioTrack ? audioTrack.audioSpecificConfig : null,
+        audioBitrate: audioTrack ? audioTrack.audioBitrate : 192000,
+      });
+
+      onProgress({
+        clipIndex: videos.length - 1,
+        totalClips: videos.length,
+        clipName: '完成',
+        pct: 100,
+      });
+
+      const blob = new Blob([mp4Bytes], { type: 'video/mp4' });
+      const actualDur = round2(
+        videoSamples.reduce((s, x) => s + x.durationTicks, 0) / videoTimescale
+      );
+      const subFolder = getActiveSubFolderName();
+      const filename = `${subFolder}_combined_${videos.length}clips_${Math.max(1, Math.round(actualDur))}s.mp4`;
+      const url = URL.createObjectURL(blob);
+
+      return {
+        blob,
+        url,
+        filename,
+        sizeBytes: blob.size,
+        clipCount: videos.length,
+        outputDuration: actualDur,
+        fps: targetFps,
+        ext: 'mp4',
+        mimeType: 'video/mp4',
+        sig: getCombinedSignature(),
+        exportedAt: new Date().toISOString(),
+      };
+    } finally {
+      try {
+        if (videoEncoder.state !== 'closed') videoEncoder.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  async function exportCombinedWithMediaRecorder(videos, opts, onProgress) {
+    const first = videos[0];
+    const dims = computeTargetDimensions(first.meta.width, first.meta.height, opts.quality);
+    const pixels = dims.width * dims.height;
+    const bitrate =
+      pixels >= 1920 * 1080 ? 12000000 : pixels >= 1280 * 720 ? 7000000 : 4000000;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dims.width;
+    canvas.height = dims.height;
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, dims.width, dims.height);
+
+    let canvasStream = canvas.captureStream(0);
+    let canvasVideoTrack = canvasStream.getVideoTracks()[0];
+    if (!canvasVideoTrack || typeof canvasVideoTrack.requestFrame !== 'function') {
+      for (const t of canvasStream.getTracks()) t.stop();
+      canvasStream = canvas.captureStream(30);
+      canvasVideoTrack = canvasStream.getVideoTracks()[0] || null;
+    }
+
+    const wantAudio = videos.some((v) => !v.muteAudio);
+    const audioCtx = wantAudio ? ensureAudioContext() : null;
+    let destNode = null;
+    let hasAudioTrack = false;
+    let combinedTracks = [...canvasStream.getVideoTracks()];
+
+    if (wantAudio && audioCtx) {
+      try {
+        destNode = audioCtx.createMediaStreamDestination();
+        const audioTracks = destNode.stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          combinedTracks = [...combinedTracks, ...audioTracks];
+          hasAudioTrack = true;
+        }
+      } catch {
+        hasAudioTrack = false;
+      }
+    }
+
+    const stream = new MediaStream(combinedTracks);
+    const { recorder, profile } = createSupportedRecorder(stream, bitrate, hasAudioTrack);
+    const chunks = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    const stopPromise = new Promise((resolve, reject) => {
+      recorder.onstop = () => resolve();
+      recorder.onerror = (ev) => reject(ev?.error || new Error('合併錄製發生錯誤'));
+    });
+
+    let totalOutDur = 0;
+    try {
+      if (IS_IOS) recorder.start(250);
+      else recorder.start();
+
+      for (let clipIdx = 0; clipIdx < videos.length; clipIdx++) {
+        const video = videos[clipIdx];
+        const safeSpeed = Math.max(0.1, Math.min(2, Number(video.speed) || 1));
+        const start = video.selection.start;
+        const end = round2(Math.min(video.meta.duration, start + video.selection.duration));
+        const clipDuration = Math.max(0.1, round2(end - start));
+        const outDur = Math.max(0.25, round2(clipDuration / safeSpeed));
+        const useFade = Boolean(opts.fade) && outDur >= 1.0;
+        totalOutDur += outDur;
+
+        onProgress({
+          clipIndex: clipIdx,
+          totalClips: videos.length,
+          clipName: video.name,
+          pct: Math.round((clipIdx / videos.length) * 95),
+        });
+
+        const recVideo = createHiddenVideoEl(Boolean(video.muteAudio));
+        recVideo.playbackRate = safeSpeed;
+        let sourceNode = null;
+        let gainNode = null;
+
+        try {
+          const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
+            recVideo,
+            PROBE_TIMEOUT_MS,
+            `無法載入影片「${video.name}」進行合併`,
+            `載入影片「${video.name}」逾時`
+          );
+          attachAndLoadVideo(recVideo, {
+            url: video.objectUrl,
+            mime: inferVideoMime(video.file),
+            useSourceTag: IS_IOS,
+          });
+          triggerInitialLoad();
+          await readyPromise;
+          await seekVideo(recVideo, start, 6000);
+
+          if (!video.muteAudio && audioCtx && destNode) {
+            try {
+              sourceNode = audioCtx.createMediaElementSource(recVideo);
+              gainNode = audioCtx.createGain();
+              sourceNode.connect(gainNode);
+              gainNode.connect(destNode);
+              const now = audioCtx.currentTime;
+              if (useFade) {
+                gainNode.gain.setValueAtTime(0.001, now);
+                gainNode.gain.linearRampToValueAtTime(1.0, now + 0.25);
+                gainNode.gain.setValueAtTime(1.0, now + Math.max(0.25, outDur - 0.25));
+                gainNode.gain.linearRampToValueAtTime(0.001, now + outDur);
+              } else {
+                gainNode.gain.setValueAtTime(1.0, now);
+              }
+            } catch {
+              /* ignore audio routing error */
+            }
+          }
+
+          await new Promise((resolve, reject) => {
+            let active = true;
+            let rvfcHandle = null;
+            let rafHandle = null;
+            let safetyTimer = null;
+            let lastProgressTs = 0;
+
+            const finishClip = () => {
+              if (!active) return;
+              active = false;
+              if (rvfcHandle !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
+                recVideo.cancelVideoFrameCallback(rvfcHandle);
+              }
+              if (rafHandle !== null) cancelAnimationFrame(rafHandle);
+              if (safetyTimer !== null) clearTimeout(safetyTimer);
+              recVideo.pause();
+              resolve();
+            };
+
+            const drawFrame = () => {
+              if (!active) return;
+              const cur = recVideo.currentTime;
+              const elapsed = Math.max(0, cur - start);
+              const nowTs = performance.now();
+              if (nowTs - lastProgressTs >= 180) {
+                lastProgressTs = nowTs;
+                const frac = Math.max(0, Math.min(1, elapsed / clipDuration));
+                onProgress({
+                  clipIndex: clipIdx,
+                  totalClips: videos.length,
+                  clipName: video.name,
+                  pct: Math.round(((clipIdx + frac) / videos.length) * 95),
+                });
+              }
+
+              if (useFade) {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, dims.width, dims.height);
+                let alpha = 1.0;
+                if (elapsed < 0.25) alpha = Math.max(0, elapsed / 0.25);
+                else if (elapsed > clipDuration - 0.25)
+                  alpha = Math.max(0, (clipDuration - elapsed) / 0.25);
+                ctx.globalAlpha = alpha;
+                drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+                if (opts.subtitle) {
+                  drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+                }
+                ctx.globalAlpha = 1.0;
+              } else {
+                drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+                if (opts.subtitle) {
+                  drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
+                }
+              }
+              if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === 'function') {
+                canvasVideoTrack.requestFrame();
+              }
+
+              if (cur >= end - 0.015 || recVideo.ended) {
+                finishClip();
+                return;
+              }
+
+              if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
+              } else {
+                rafHandle = requestAnimationFrame(drawFrame);
+              }
+            };
+
+            recVideo.addEventListener('ended', finishClip, { once: true });
+            safetyTimer = setTimeout(finishClip, (outDur + 3.5) * 1000);
+            recVideo.playbackRate = safeSpeed;
+            recVideo
+              .play()
+              .then(() => {
+                if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                  rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
+                } else {
+                  rafHandle = requestAnimationFrame(drawFrame);
+                }
+              })
+              .catch(async (playErr) => {
+                if (!recVideo.muted) {
+                  try {
+                    recVideo.muted = true;
+                    recVideo.defaultMuted = true;
+                    recVideo.setAttribute('muted', '');
+                    await recVideo.play();
+                    if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                      rvfcHandle = recVideo.requestVideoFrameCallback(drawFrame);
+                    } else {
+                      rafHandle = requestAnimationFrame(drawFrame);
+                    }
+                    return;
+                  } catch (e2) {
+                    finishClip();
+                    reject(e2);
+                    return;
+                  }
+                }
+                finishClip();
+                reject(playErr);
+              });
+          });
+        } finally {
+          if (sourceNode) sourceNode.disconnect();
+          if (gainNode) gainNode.disconnect();
+          destroyHiddenVideoEl(recVideo);
+        }
+      }
+
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      await stopPromise;
+      onProgress({
+        clipIndex: videos.length - 1,
+        totalClips: videos.length,
+        clipName: '完成',
+        pct: 100,
+      });
+
+      const finalMime = recorder.mimeType || profile.mimeType || 'video/webm';
+      const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type: finalMime });
+      if (blob.size === 0) {
+        throw new Error('合併輸出檔案大小為 0，請確認分頁保持在前景');
+      }
+      const subFolder = getActiveSubFolderName();
+      const filename = `${subFolder}_combined_${videos.length}clips_${Math.max(1, Math.round(totalOutDur))}s.${ext}`;
+      const url = URL.createObjectURL(blob);
+
+      return {
+        blob,
+        url,
+        filename,
+        sizeBytes: blob.size,
+        clipCount: videos.length,
+        outputDuration: round2(totalOutDur),
+        ext,
+        mimeType: finalMime,
+        sig: getCombinedSignature(),
+        exportedAt: new Date().toISOString(),
+      };
+    } finally {
+      for (const track of stream.getTracks()) track.stop();
+      for (const track of canvasStream.getTracks()) track.stop();
+      if (destNode) destNode.disconnect();
+    }
+  }
+
+  async function exportCombinedVideoBlob(videos, opts, onProgress) {
+    if (
+      typeof window.VideoEncoder === 'function' &&
+      typeof window.VideoFrame === 'function'
+    ) {
+      try {
+        return await exportCombinedWithWebCodecs(videos, opts, onProgress);
+      } catch (err) {
+        console.warn('[WebCodecs combined fallback]', err);
+      }
+    }
+    return exportCombinedWithMediaRecorder(videos, opts, onProgress);
+  }
+
   async function runWithConcurrency(items, limit, worker) {
     const results = new Array(items.length);
     let cursor = 0;
@@ -3493,6 +4283,71 @@
     el.muteAllCheckbox.indeterminate = mutedCount > 0 && mutedCount < total;
   }
 
+  function getCombinedSignature() {
+    const items = state.videos.map((v) => [
+      v.id,
+      round2(v.selection.start),
+      round2(v.selection.duration),
+      round2(v.speed || 1),
+      Boolean(v.muteAudio),
+      getSubtitleSignature(v, state.subtitle),
+    ]);
+    return JSON.stringify({
+      quality: state.quality,
+      fade: Boolean(state.fade),
+      items,
+    });
+  }
+
+  function estimateCombinedDurationSec() {
+    let total = 0;
+    for (const v of state.videos) {
+      const speed = Math.max(0.1, Math.min(2, Number(v.speed) || 1));
+      total += (v.selection?.duration || 0) / speed;
+    }
+    return round2(total);
+  }
+
+  function updateCombinedExportUI() {
+    const total = state.videos.length;
+    const estDur = estimateCombinedDurationSec();
+
+    if (el.exportCombinedBtn) {
+      el.exportCombinedBtn.disabled = total === 0 || state.isBusy;
+      el.exportCombinedBtn.textContent =
+        total > 0 ? `合併成一部影片 (${total} 支)` : '合併輸出成一部影片';
+    }
+    if (el.exportCombinedBottomBtn) {
+      el.exportCombinedBottomBtn.disabled = total === 0 || state.isBusy;
+      el.exportCombinedBottomBtn.textContent =
+        total > 0 ? `合併全部 ${total} 支精華成一部影片` : '合併全部精華成一部影片';
+    }
+    if (el.combinedSummaryText) {
+      el.combinedSummaryText.textContent =
+        total > 0 ? `共 ${total} 支精華 · 約 ${formatSec(estDur)} 秒` : '尚未加入影片';
+    }
+
+    const res = state.combinedExportResult;
+    if (el.combinedExportResult) {
+      if (res && res.url) {
+        const synced = res.sig === getCombinedSignature();
+        el.combinedExportResult.classList.remove('is-hidden');
+        el.combinedExportInfo.textContent = synced
+          ? `已合併：${res.filename}（${formatSec(res.outputDuration)} 秒 · ${formatBytes(res.sizeBytes)}）`
+          : `舊合併檔：${res.filename}（清單或區間已調整，可重新合併）`;
+        if (typeof res.url === 'string' && res.url.startsWith('blob:')) {
+          el.combinedDownloadLink.href = res.url;
+        }
+        el.combinedDownloadLink.download = res.filename;
+        if (el.combinedShareBtn) {
+          el.combinedShareBtn.classList.toggle('is-hidden', !canShareVideoBlob());
+        }
+      } else {
+        el.combinedExportResult.classList.add('is-hidden');
+      }
+    }
+  }
+
   function updateTopBarState() {
     const total = state.videos.length;
     const exportedCount = state.videos.filter((v) => Boolean(v.exportResult)).length;
@@ -3517,6 +4372,8 @@
       const val = Number(btn.dataset.seconds);
       btn.classList.toggle('is-active', Math.abs(val - state.globalSeconds) < 0.01);
     }
+
+    updateCombinedExportUI();
   }
 
   function makeSpan(text, className = '') {
@@ -4037,6 +4894,7 @@
 
     updateSelectionWindowVisual(video);
     renderSubtitlePanel(video);
+    updateCombinedExportUI();
     requestAnimationFrame(() => {
       drawEnergyCurve(video);
       renderSubtitlePreview();
@@ -4602,11 +5460,111 @@
     renderQueue();
   }
 
+  async function shareCombinedVideo() {
+    const res = state.combinedExportResult;
+    if (!res?.blob || !canShareVideoBlob()) return;
+    try {
+      const file = new File([res.blob], res.filename, { type: res.mimeType || 'video/mp4' });
+      if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+        triggerBlobDownload(res.url, res.filename);
+        return;
+      }
+      await navigator.share({ files: [file], title: res.filename });
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      triggerBlobDownload(res.url, res.filename);
+    }
+  }
+
+  async function exportCombinedAll() {
+    if (state.videos.length === 0 || state.isBusy) return;
+    const videos = [...state.videos];
+    const total = videos.length;
+    const subFolder = getActiveSubFolderName();
+
+    state.isBusy = true;
+    el.playerVideo.pause();
+    updateTopBarState();
+    setProgress(true, `準備合併 ${total} 支精華影片...`, 0, 100);
+
+    try {
+      let subDirHandle = null;
+      if (state.outputParentHandle) {
+        try {
+          subDirHandle = await ensureOutputSubDirectory();
+        } catch (err) {
+          showBanner(`無法存取指定輸出資料夾，將改為下載合併檔案：${err.message}`, 'error');
+        }
+      }
+
+      const result = await exportCombinedVideoBlob(
+        videos,
+        {
+          quality: state.quality,
+          fade: state.fade,
+          subtitle: state.subtitle,
+        },
+        ({ clipIndex, totalClips, clipName, pct }) => {
+          setProgress(
+            true,
+            `合併中 (${clipIndex + 1} / ${totalClips})：${clipName}`,
+            pct,
+            100
+          );
+        }
+      );
+
+      if (state.combinedExportResult?.url) {
+        URL.revokeObjectURL(state.combinedExportResult.url);
+      }
+      state.combinedExportResult = result;
+
+      let savedToDir = false;
+      if (subDirHandle) {
+        try {
+          await writeBlobToDirectory(subDirHandle, result.filename, result.blob);
+          savedToDir = true;
+        } catch {
+          savedToDir = false;
+        }
+      }
+
+      if (savedToDir) {
+        showBanner(
+          `合併完成！共 ${total} 支精華（${formatSec(result.outputDuration)} 秒）已寫入「${state.outputParentHandle.name} / ${subFolder} / ${result.filename}」`,
+          'success'
+        );
+      } else if (IS_MOBILE) {
+        showBanner(
+          `合併完成！共 ${total} 支精華（${formatSec(result.outputDuration)} 秒），請點選下方「下載合併影片」或「分享／存到相簿」保存`,
+          'success'
+        );
+      } else {
+        triggerBlobDownload(result.url, result.filename);
+        showBanner(
+          `合併完成！已將 ${total} 支精華合併為「${result.filename}」（${formatSec(result.outputDuration)} 秒）並開始下載`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showBanner(`合併輸出失敗：${err.message}`, 'error');
+    } finally {
+      state.isBusy = false;
+      setTimeout(() => setProgress(false), 700);
+      renderQueue();
+      renderStage(false);
+    }
+  }
+
   function clearAllVideos() {
     if (state.videos.length === 0 || state.isBusy) return;
     for (const v of state.videos) {
       revokeVideoUrls(v);
     }
+    if (state.combinedExportResult?.url) {
+      URL.revokeObjectURL(state.combinedExportResult.url);
+    }
+    state.combinedExportResult = null;
     state.videos = [];
     state.selectedId = null;
     state.errorById.clear();
@@ -5152,6 +6110,15 @@
     el.batchExportBtn.addEventListener('click', exportBatchAll);
     el.downloadAllSeparateBtn.addEventListener('click', downloadAllSeparate);
     el.downloadZipBtn.addEventListener('click', downloadZipBatch);
+    if (el.exportCombinedBtn) {
+      el.exportCombinedBtn.addEventListener('click', exportCombinedAll);
+    }
+    if (el.exportCombinedBottomBtn) {
+      el.exportCombinedBottomBtn.addEventListener('click', exportCombinedAll);
+    }
+    if (el.combinedShareBtn) {
+      el.combinedShareBtn.addEventListener('click', shareCombinedVideo);
+    }
     el.clearQueueBtn.addEventListener('click', clearAllVideos);
 
     el.modeOriginalBtn.addEventListener('click', () => {
@@ -5318,6 +6285,13 @@
       'batchExportBtn',
       'downloadAllSeparateBtn',
       'downloadZipBtn',
+      'exportCombinedBtn',
+      'exportCombinedBottomBtn',
+      'combinedSummaryText',
+      'combinedExportResult',
+      'combinedExportInfo',
+      'combinedShareBtn',
+      'combinedDownloadLink',
       'statusBanner',
       'statusBannerText',
       'dismissBannerBtn',

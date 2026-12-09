@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob:; font-src 'none'; object-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none';"
@@ -53,6 +53,7 @@
         font-size: 14px;
         line-height: 1.5;
         text-autospace: normal;
+        overflow-wrap: break-word;
         -webkit-font-smoothing: antialiased;
         caret-color: var(--accent);
       }
@@ -85,6 +86,7 @@
       select {
         font-family: inherit;
         color: inherit;
+        touch-action: manipulation;
       }
 
       :focus-visible {
@@ -104,6 +106,7 @@
         display: flex;
         flex-direction: column;
         min-height: 100vh;
+        min-height: 100dvh;
       }
 
       /* Top Command Bar */
@@ -113,15 +116,19 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px 16px;
-        padding: 12px 20px;
+        padding: max(12px, env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px))
+          12px max(20px, env(safe-area-inset-left, 0px));
         background: var(--bg-panel);
         border-bottom: 1px solid var(--border-subtle);
       }
 
       .topbar-brand {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 10px;
+        gap: 6px 10px;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .brand-title {
@@ -157,6 +164,8 @@
         align-items: center;
         gap: 10px 14px;
         flex: 1 1 auto;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .control-group {
@@ -168,6 +177,8 @@
         background: var(--bg-surface);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-md);
+        min-width: 0;
+        max-width: 100%;
       }
 
       .control-label {
@@ -179,6 +190,7 @@
 
       .preset-pills {
         display: inline-flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 4px;
       }
@@ -255,12 +267,14 @@
 
       .segmented {
         display: inline-flex;
+        flex-wrap: wrap;
         align-items: center;
         background: var(--bg-panel);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-sm);
         padding: 2px;
         gap: 2px;
+        max-width: 100%;
       }
 
       .seg-btn {
@@ -407,13 +421,20 @@
       /* Status Banner */
       .status-banner {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
+        gap: 8px 12px;
         padding: 8px 20px;
         background: var(--bg-surface);
         border-bottom: 1px solid var(--border-subtle);
         font-size: 13px;
+      }
+
+      #statusBannerText {
+        flex: 1 1 200px;
+        min-width: 0;
+        overflow-wrap: break-word;
       }
 
       .status-banner.is-error {
@@ -519,6 +540,7 @@
       }
 
       .stage-title-block {
+        flex: 1 1 200px;
         min-width: 0;
       }
 
@@ -803,11 +825,16 @@
 
       .transport-readout {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 4px 8px;
         font-family: var(--font-mono);
         font-size: 12px;
         color: var(--text-primary);
+      }
+
+      .transport-readout > span {
+        white-space: nowrap;
       }
 
       .readout-sep {
@@ -881,8 +908,9 @@
 
       .timeline-legend {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 12px;
+        gap: 6px 12px;
         font-size: 12px;
         color: var(--text-secondary);
       }
@@ -1068,9 +1096,10 @@
 
       .queue-header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px 10px;
         padding: 14px 16px;
         border-bottom: 1px solid var(--border-subtle);
       }
@@ -1083,6 +1112,7 @@
 
       .queue-header-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
       }
@@ -1285,16 +1315,79 @@
         gap: 4px;
       }
 
-      .queue-footer {
-        padding: 10px 16px;
+      .combined-export-panel {
+        padding: 12px 16px;
         border-top: 1px solid var(--border-subtle);
-        background: var(--bg-panel);
+        background: var(--bg-surface);
         display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .combined-export-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 10px;
+      }
+
+      .combined-export-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .combined-export-summary {
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .combined-export-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .combined-export-actions .btn {
+        flex: 1 1 auto;
+      }
+
+      .combined-export-result {
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--border-subtle);
+      }
+
+      .combined-export-result-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .queue-footer {
+        padding: 10px max(16px, env(safe-area-inset-right, 0px))
+          max(12px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+        border-top: 1px solid var(--border-subtle);
+        background: var(--bg-panel);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 8px;
         font-size: 12px;
         color: var(--text-secondary);
+      }
+
+      #outputTargetLabel {
+        min-width: 0;
+        overflow-wrap: break-word;
       }
 
       .exported-count {
@@ -1314,10 +1407,174 @@
         }
       }
 
+      @media (pointer: coarse) {
+        .pill-btn,
+        .seg-btn,
+        .pos-btn,
+        .btn-sm {
+          min-height: 38px;
+        }
+
+        .btn {
+          min-height: 42px;
+        }
+
+        .select-input,
+        .inline-input-wrap,
+        .clip-field,
+        .row-sec-input {
+          min-height: 38px;
+        }
+
+        .toggle-wrap {
+          min-height: 36px;
+        }
+
+        .toggle-wrap input[type='checkbox'] {
+          width: 18px;
+          height: 18px;
+        }
+
+        .slider-row input[type='range'] {
+          min-height: 36px;
+        }
+      }
+
       @media (max-width: 720px) {
         .topbar {
-          padding: 10px 12px;
+          padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
+            10px max(12px, env(safe-area-inset-left, 0px));
           gap: 10px;
+        }
+
+        .topbar-brand {
+          width: 100%;
+          gap: 6px 8px;
+        }
+
+        .badge {
+          max-width: 100%;
+          white-space: normal;
+          line-height: 1.3;
+        }
+
+        .control-group {
+          width: 100%;
+          padding: 8px 10px;
+          gap: 8px;
+        }
+
+        .topbar-actions {
+          width: 100%;
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+        }
+
+        .topbar-actions .btn {
+          width: 100%;
+        }
+
+        #batchExportBtn,
+        #exportCombinedBtn {
+          grid-column: 1 / -1;
+        }
+
+        .btn {
+          white-space: normal;
+          text-align: center;
+          line-height: 1.35;
+          min-height: 40px;
+          padding: 9px 12px;
+        }
+
+        .btn-sm {
+          min-height: 38px;
+          padding: 7px 11px;
+          font-size: 13px;
+        }
+
+        .pill-btn {
+          min-height: 36px;
+          padding: 6px 11px;
+          font-size: 13px;
+        }
+
+        .seg-btn {
+          min-height: 36px;
+          padding: 6px 11px;
+          font-size: 13px;
+        }
+
+        .pos-grid {
+          grid-template-columns: repeat(3, minmax(44px, 1fr));
+          width: 100%;
+          max-width: 240px;
+        }
+
+        .pos-btn {
+          min-height: 38px;
+          font-size: 12px;
+        }
+
+        .num-input,
+        .text-input,
+        .select-input,
+        .clip-text-input,
+        .row-sec-input {
+          font-size: 16px;
+        }
+
+        .select-input {
+          min-height: 38px;
+          padding: 6px 10px;
+        }
+
+        .inline-input-wrap {
+          min-height: 38px;
+          padding: 3px 10px;
+        }
+
+        .num-input {
+          width: 60px;
+        }
+
+        .row-sec-input {
+          width: 60px;
+          min-height: 36px;
+        }
+
+        .toggle-wrap {
+          min-height: 36px;
+          font-size: 13px;
+        }
+
+        .toggle-wrap input[type='checkbox'] {
+          width: 18px;
+          height: 18px;
+        }
+
+        .slider-row input[type='range'] {
+          min-height: 36px;
+        }
+
+        .clip-field {
+          flex: 1 1 140px;
+          min-width: 0;
+          min-height: 38px;
+          padding: 4px 10px;
+        }
+
+        .clip-text-input,
+        .clip-text-input.is-wide,
+        .clip-text-input.is-mono {
+          width: 100%;
+          min-width: 0;
+          flex: 1 1 auto;
+        }
+
+        .status-banner {
+          padding: 8px 12px;
         }
 
         .stage-pane {
@@ -1325,11 +1582,11 @@
         }
 
         .empty-stage {
-          min-height: 280px;
+          min-height: 260px;
         }
 
         .dropzone {
-          padding: 28px 18px;
+          padding: 26px 16px;
         }
 
         .dropzone-actions {
@@ -1342,11 +1599,32 @@
         }
 
         .video-viewport {
-          height: clamp(220px, 36vh, 360px);
+          height: clamp(220px, 36dvh, 360px);
+        }
+
+        .timeline-track {
+          height: 108px;
         }
 
         .active-export-meta {
           flex-wrap: wrap;
+        }
+
+        .queue-header {
+          padding: 12px;
+        }
+
+        .queue-list {
+          padding: 10px 12px;
+        }
+
+        .combined-export-panel {
+          padding: 12px;
+        }
+
+        .queue-footer {
+          padding: 10px max(12px, env(safe-area-inset-right, 0px))
+            max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
         }
       }
     </style>
@@ -1448,6 +1726,9 @@
           </button>
           <button id="downloadZipBtn" type="button" class="btn btn-secondary" disabled>
             打包下載 ZIP
+          </button>
+          <button id="exportCombinedBtn" type="button" class="btn btn-success" disabled>
+            合併輸出成一部影片
           </button>
         </div>
       </header>
@@ -1814,6 +2095,29 @@
 
           <ul id="queueList" class="queue-list" role="listbox" aria-label="已載入的影片"></ul>
 
+          <div class="combined-export-panel" aria-label="合併全部精華成一部影片">
+            <div class="combined-export-head">
+              <span class="combined-export-title">合併輸出成一部完整精華</span>
+              <span id="combinedSummaryText" class="combined-export-summary tabular">尚未加入影片</span>
+            </div>
+            <div class="combined-export-actions">
+              <button id="exportCombinedBottomBtn" type="button" class="btn btn-primary" disabled>
+                合併全部精華成一部影片
+              </button>
+            </div>
+            <div id="combinedExportResult" class="combined-export-result is-hidden">
+              <span id="combinedExportInfo" class="export-info-text tabular"></span>
+              <div class="combined-export-result-actions">
+                <button id="combinedShareBtn" type="button" class="btn btn-secondary btn-sm is-hidden">
+                  分享／存到相簿
+                </button>
+                <a id="combinedDownloadLink" class="btn btn-success btn-sm" href="#" download>
+                  下載合併影片
+                </a>
+              </div>
+            </div>
+          </div>
+
           <div class="queue-footer">
             <span id="outputTargetLabel">輸出目標：尚未指定資料夾（將自動逐一下載）</span>
             <span id="exportedCountLabel" class="exported-count tabular">已輸出 0 / 0 支</span>
@@ -1822,6 +2126,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261209c" defer></script>
+    <script src="./app.js?v=20261209d" defer></script>
   </body>
 </html>
