@@ -1460,7 +1460,25 @@
         gap: 14px;
       }
 
+      .mobile-trim-globals-slot {
+        display: none;
+      }
+
       @media (max-width: 720px) {
+        .desktop-only-control {
+          display: none !important;
+        }
+
+        #applyAllSecondsBtn {
+          display: none !important;
+        }
+
+        .mobile-trim-globals-slot {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+
         .topbar {
           padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px))
             10px max(12px, env(safe-area-inset-left, 0px));
@@ -1819,7 +1837,8 @@
 
         /* Tab 2: Subtitle */
         body.has-videos[data-mobile-tab='subtitle'] .timeline-card,
-        body.has-videos[data-mobile-tab='subtitle'] .stage-export-footer {
+        body.has-videos[data-mobile-tab='subtitle'] .stage-export-footer,
+        body.has-videos[data-mobile-tab='subtitle'] .mobile-trim-globals-slot {
           display: none;
         }
 
@@ -1885,15 +1904,13 @@
         </div>
 
         <div class="topbar-export-group">
-        <div class="topbar-controls">
-          <div class="control-group" role="group" aria-label="統一輸出秒數設定">
-            <span class="control-label">輸出秒數</span>
+        <div id="topbarControls" class="topbar-controls">
+          <div id="globalSecondsGroup" class="control-group" role="group" aria-label="統一輸出秒數設定">
+            <span class="control-label">全部秒數</span>
             <div class="preset-pills" id="presetPills">
               <button type="button" class="pill-btn" data-seconds="1.5">1.5 秒</button>
               <button type="button" class="pill-btn is-active" data-seconds="2">2 秒</button>
               <button type="button" class="pill-btn" data-seconds="3">3 秒</button>
-              <button type="button" class="pill-btn" data-seconds="5">5 秒</button>
-              <button type="button" class="pill-btn" data-seconds="10">10 秒</button>
             </div>
             <div class="inline-input-wrap">
               <input
@@ -1909,11 +1926,11 @@
               <span class="unit-label">秒</span>
             </div>
             <button id="applyAllSecondsBtn" type="button" class="btn btn-secondary btn-sm">
-              套用秒數至全部
+              套用全部
             </button>
           </div>
 
-          <div class="control-group" role="group" aria-label="精華挑選偏好">
+          <div id="strategyGroup" class="control-group" role="group" aria-label="精華挑選偏好">
             <span class="control-label">挑選偏好</span>
             <div class="segmented" id="strategyControl">
               <button type="button" class="seg-btn is-active" data-strategy="balanced" aria-pressed="true">
@@ -1931,7 +1948,7 @@
             </div>
           </div>
 
-          <div class="control-group" role="group" aria-label="輸出選項">
+          <div id="exportOptsGroup" class="control-group" role="group" aria-label="輸出選項">
             <label class="select-wrap" aria-label="輸出解析度">
               <span class="control-label">畫質</span>
               <select id="qualitySelect" class="select-input">
@@ -1940,7 +1957,7 @@
                 <option value="720p">720p</option>
               </select>
             </label>
-            <label class="inline-input-wrap" title="將於同資料夾內自動建立此子資料夾存放輸出影片">
+            <label class="inline-input-wrap desktop-only-control" title="將於同資料夾內自動建立此子資料夾存放輸出影片">
               <span class="unit-label">子資料夾</span>
               <input
                 id="subFolderInput"
@@ -1950,7 +1967,7 @@
                 aria-label="輸出子資料夾名稱"
               />
             </label>
-            <button id="chooseOutputDirBtn" type="button" class="btn btn-secondary btn-sm">
+            <button id="chooseOutputDirBtn" type="button" class="btn btn-secondary btn-sm desktop-only-control">
               設定輸出資料夾
             </button>
             <label class="toggle-wrap" title="勾選後全部影片輸出時皆移除背景音效，亦可於清單個別勾選">
@@ -2012,7 +2029,7 @@
                 點擊「選擇影片資料夾」可直接讀入整個資料夾的影片，並於同資料夾內自動建立子資料夾分別輸出；也可拖曳或選取多支影片後一鍵批次輸出。全部於本機離線完成，不依賴任何套件。
               </p>
               <div class="dropzone-actions">
-                <button id="pickFolderBtn" type="button" class="btn btn-primary">
+                <button id="pickFolderBtn" type="button" class="btn btn-primary desktop-only-control">
                   選擇影片資料夾（自動輸出至同層子資料夾）
                 </button>
                 <button id="pickFilesBtn" type="button" class="btn btn-secondary">
@@ -2086,7 +2103,7 @@
             </div>
             </div>
 
-            <nav id="mobileTabBar" class="mobile-tab-bar" role="tablist" aria-label="手機版操作分頁">
+            <nav id="mobileTabBar" class="mobile-tab-bar" role="tablist" aria-label="操作分頁">
               <button type="button" class="mobile-tab-btn is-active" data-mobile-tab="trim" role="tab" aria-selected="true">
                 剪輯
               </button>
@@ -2281,8 +2298,8 @@
 
             <div class="stage-export-footer">
               <div class="per-clip-seconds">
-                <label for="activeSecondsInput" class="control-label">此影片輸出秒數</label>
-                <div class="inline-input-wrap">
+                <label for="activeSecondsInput" class="control-label desktop-only-control">此影片輸出秒數</label>
+                <div class="inline-input-wrap desktop-only-control">
                   <input
                     id="activeSecondsInput"
                     class="num-input tabular"
@@ -2303,11 +2320,11 @@
                     <option value="0.125">極致慢動作 0.125×</option>
                   </select>
                 </label>
-                <label class="toggle-wrap" title="輸出此支短片時移除原片背景音效">
+                <label class="toggle-wrap desktop-only-control" title="輸出此支短片時移除原片背景音效">
                   <input id="activeMuteCheckbox" type="checkbox" />
                   <span>移除此片音效</span>
                 </label>
-                <button id="exportSingleBtn" type="button" class="btn btn-primary btn-sm">
+                <button id="exportSingleBtn" type="button" class="btn btn-primary btn-sm desktop-only-control">
                   單獨輸出此精華短片
                 </button>
               </div>
@@ -2322,6 +2339,7 @@
                 </a>
               </div>
             </div>
+            <div id="mobileTrimGlobalsSlot" class="mobile-trim-globals-slot"></div>
             </div>
           </div>
         </section>
@@ -2330,7 +2348,7 @@
           <div class="queue-header">
             <h2 id="queueHeading" class="queue-heading tabular">影片清單 (0)</h2>
             <div class="queue-header-actions">
-              <button id="pickFolderQueueBtn" type="button" class="btn btn-secondary btn-sm">
+              <button id="pickFolderQueueBtn" type="button" class="btn btn-secondary btn-sm desktop-only-control">
                 選擇資料夾
               </button>
               <button id="addMoreBtn" type="button" class="btn btn-secondary btn-sm">
@@ -2393,6 +2411,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261209g" defer></script>
+    <script src="./app.js?v=20261209j" defer></script>
   </body>
 </html>

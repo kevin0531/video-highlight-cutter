@@ -4815,7 +4815,7 @@
       el.outputTargetLabel.textContent = `輸出目標：${state.outputParentHandle.name} / ${sub}`;
       el.chooseOutputDirBtn.textContent = `目標：${state.outputParentHandle.name}`;
     } else if (IS_MOBILE) {
-      el.outputTargetLabel.textContent = `輸出目標：手機下載／分享存回相簿（ZIP 內含 ${sub}）`;
+      el.outputTargetLabel.textContent = `輸出目標：直接下載或分享保存（ZIP 內含 ${sub}）`;
       el.chooseOutputDirBtn.textContent = '設定輸出資料夾';
     } else {
       el.outputTargetLabel.textContent = `輸出目標：尚未指定資料夾（一鍵輸出將自動分別下載，ZIP 內含 ${sub}）`;
@@ -4850,28 +4850,49 @@
 
   function applyPlatformAdaptations() {
     el.qualitySelect.value = state.quality;
-    if (!IS_MOBILE) return;
+    const isNarrow =
+      typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+    const mobileUi = IS_MOBILE || isNarrow;
 
-    if (el.playerVideo) el.playerVideo.controls = true;
+    if (el.pickFolderBtn) el.pickFolderBtn.classList.toggle('is-hidden', mobileUi);
+    if (el.pickFolderQueueBtn) el.pickFolderQueueBtn.classList.toggle('is-hidden', mobileUi);
+    if (el.chooseOutputDirBtn) el.chooseOutputDirBtn.classList.toggle('is-hidden', mobileUi);
 
-    if (el.pickFolderBtn) el.pickFolderBtn.classList.add('is-hidden');
-    if (el.pickFolderQueueBtn) el.pickFolderQueueBtn.classList.add('is-hidden');
-    if (el.chooseOutputDirBtn) el.chooseOutputDirBtn.classList.add('is-hidden');
-    if (el.pickFilesBtn) {
-      el.pickFilesBtn.classList.remove('btn-secondary');
-      el.pickFilesBtn.classList.add('btn-primary');
-      el.pickFilesBtn.textContent = '從相簿／檔案選取影片';
-    }
-    if (el.dropzoneTitle) {
-      el.dropzoneTitle.textContent = '從手機選取影片，自動挑出精華並快速輸出';
-    }
-    if (el.dropzoneDesc) {
-      el.dropzoneDesc.textContent =
-        '點擊「從相簿／檔案選取影片」即可挑選多支影片，自動分析畫面動態與質感並剪出精華；全部於手機本機處理，影片不會上傳至任何伺服器。';
-    }
-    if (el.dropzoneHint) {
-      el.dropzoneHint.textContent =
-        '建議一次選取 1–5 支短片以維持手機流暢；支援單支下載、透過分享存回相簿，或一鍵打包下載 ZIP';
+    if (mobileUi) {
+      if (el.playerVideo && IS_MOBILE) el.playerVideo.controls = true;
+      if (el.pickFilesBtn) {
+        el.pickFilesBtn.classList.remove('btn-secondary');
+        el.pickFilesBtn.classList.add('btn-primary');
+        el.pickFilesBtn.textContent = '從相簿／檔案選取影片';
+      }
+      if (el.dropzoneTitle) {
+        el.dropzoneTitle.textContent = '選取多支影片，自動挑出精華並快速輸出';
+      }
+      if (el.dropzoneDesc) {
+        el.dropzoneDesc.textContent =
+          '點擊「從相簿／檔案選取影片」即可挑選多支影片，自動分析畫面動態與質感並剪出精華；全部於本機離線處理，影片不會上傳至任何伺服器。';
+      }
+      if (el.dropzoneHint) {
+        el.dropzoneHint.textContent =
+          '建議一次選取 1–5 支短片以維持最佳流暢度；支援單支下載、合併成一部影片，或打包下載 ZIP';
+      }
+    } else {
+      if (el.pickFilesBtn) {
+        el.pickFilesBtn.classList.remove('btn-primary');
+        el.pickFilesBtn.classList.add('btn-secondary');
+        el.pickFilesBtn.textContent = '選取多支影片';
+      }
+      if (el.dropzoneTitle) {
+        el.dropzoneTitle.textContent = '選取多支影片，指定秒數一鍵輸出至同層子資料夾';
+      }
+      if (el.dropzoneDesc) {
+        el.dropzoneDesc.textContent =
+          '點擊「選擇影片資料夾」可直接讀入整個資料夾的影片，並於同資料夾內自動建立子資料夾分別輸出；也可拖曳或選取多支影片後一鍵批次輸出。全部於本機離線完成，不依賴任何套件。';
+      }
+      if (el.dropzoneHint) {
+        el.dropzoneHint.textContent =
+          '支援瀏覽器可播放的 MP4、MOV、M4V、WebM 格式；Chrome / Edge 支援直接寫入同層子資料夾，其餘瀏覽器自動逐一下載並提供含子資料夾的 ZIP';
+      }
     }
   }
 
@@ -7013,6 +7034,11 @@
       'mobileQuickAddBtn',
       'mobileTabBar',
       'mobileQueueTabCount',
+      'topbarControls',
+      'globalSecondsGroup',
+      'strategyGroup',
+      'exportOptsGroup',
+      'mobileTrimGlobalsSlot',
       'presetPills',
       'globalSecondsInput',
       'applyAllSecondsBtn',
@@ -7124,9 +7150,48 @@
     }
   }
 
+  function syncResponsiveControlPlacement() {
+    if (
+      !el.topbarControls ||
+      !el.globalSecondsGroup ||
+      !el.strategyGroup ||
+      !el.exportOptsGroup ||
+      !el.mobileTrimGlobalsSlot
+    ) {
+      return;
+    }
+    const isNarrow =
+      typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+    if (isNarrow) {
+      if (el.globalSecondsGroup.parentElement !== el.mobileTrimGlobalsSlot) {
+        el.mobileTrimGlobalsSlot.appendChild(el.globalSecondsGroup);
+      }
+      if (el.strategyGroup.parentElement !== el.mobileTrimGlobalsSlot) {
+        el.mobileTrimGlobalsSlot.appendChild(el.strategyGroup);
+      }
+    } else {
+      if (el.globalSecondsGroup.parentElement !== el.topbarControls) {
+        el.topbarControls.insertBefore(el.globalSecondsGroup, el.exportOptsGroup);
+      }
+      if (el.strategyGroup.parentElement !== el.topbarControls) {
+        el.topbarControls.insertBefore(el.strategyGroup, el.exportOptsGroup);
+      }
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     cacheDom();
     applyPlatformAdaptations();
+    syncResponsiveControlPlacement();
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia('(max-width: 720px)');
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', () => {
+          applyPlatformAdaptations();
+          syncResponsiveControlPlacement();
+        });
+      }
+    }
     initFormatBadge();
     updateOutputTargetUI();
     bindEvents();
