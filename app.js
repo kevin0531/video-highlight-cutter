@@ -1113,12 +1113,22 @@
   }
 
   /* Video Probing & Signal Analysis (Browser Native) */
+  function inferVideoMime(file) {
+    if (file?.type && file.type.startsWith('video/')) return file.type;
+    const name = String(file?.name || '').toLowerCase();
+    if (name.endsWith('.mov')) return IS_IOS ? 'video/quicktime' : 'video/mp4';
+    if (name.endsWith('.webm')) return 'video/webm';
+    return 'video/mp4';
+  }
+
   function createHiddenVideoEl(muted = true) {
     const v = document.createElement('video');
     v.muted = Boolean(muted);
     if (muted) {
       v.defaultMuted = true;
       v.setAttribute('muted', '');
+      v.autoplay = true;
+      v.setAttribute('autoplay', '');
       v.volume = 0;
     } else {
       v.volume = 1;
@@ -1138,6 +1148,8 @@
     if (!v) return;
     try {
       v.pause();
+      if ('srcObject' in v) v.srcObject = null;
+      v.replaceChildren();
       v.removeAttribute('src');
       v.load();
     } catch {
@@ -1146,20 +1158,73 @@
     if (v.parentNode) v.remove();
   }
 
-  function waitForVideoElementReady(v, timeoutMs, errDecodeMsg, errTimeoutMsg) {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let nudged = false;
-      let metaFallbackTimer = null;
+  function attachAndLoadVideo(v, { url = '', blob = null, mime = '', useSourceTag = false }) {
+    v.replaceChildren();
+    v.removeAttribute('src');
+    if ('srcObject' in v) {
+      try {
+        v.srcObject = null;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (blob && 'srcObject' in v) {
+      v.srcObject = blob;
+    } else if (useSourceTag) {
+      const srcEl = document.createElement('source');
+      srcEl.src = url;
+      if (mime) srcEl.type = mime;
+      srcEl.addEventListener('error', () => {
+        v.dispatchEvent(new Event('error'));
+      });
+      v.appendChild(srcEl);
+    } else {
+      v.src = url;
+    }
+    v.load();
+  }
 
-      const hasValidMeta = () =>
-        Boolean(v.duration && Number.isFinite(v.duration) && v.videoWidth > 0 && v.videoHeight > 0);
+  function createVideoReadyWaiter(v, timeoutMs, errDecodeMsg, errTimeoutMsg) {
+    let settled = false;
+    let metaNudged = false;
+    let metaFallbackTimer = null;
+    let delayedKickTimer = null;
+    let timer = null;
 
+    const hasValidMeta = () =>
+      Boolean(v.duration && Number.isFinite(v.duration) && v.videoWidth > 0 && v.videoHeight > 0);
+
+    const kickstart = () => {
+      if (settled) return;
+      try {
+        const p = v.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (settled) return;
+            try {
+              v.pause();
+            } catch {
+              /* ignore */
+            }
+            if (hasValidMeta() && v.readyState >= 2) finishOkRef();
+          }).catch(() => {});
+        }
+      } catch {
+        /* ignore autoplay denial */
+      }
+    };
+
+    let finishOkRef = () => {};
+
+    const promise = new Promise((resolve, reject) => {
       const cleanup = () => {
-        clearTimeout(timer);
+        if (timer !== null) clearTimeout(timer);
         if (metaFallbackTimer !== null) clearTimeout(metaFallbackTimer);
+        if (delayedKickTimer !== null) clearTimeout(delayedKickTimer);
         v.removeEventListener('loadeddata', onFrameReady);
         v.removeEventListener('canplay', onFrameReady);
+        v.removeEventListener('playing', onFrameReady);
+        v.removeEventListener('timeupdate', onFrameReady);
         v.removeEventListener('seeked', onFrameReady);
         v.removeEventListener('loadedmetadata', onMeta);
         v.removeEventListener('error', onError);
@@ -1169,8 +1234,14 @@
         if (settled) return;
         settled = true;
         cleanup();
+        try {
+          v.pause();
+        } catch {
+          /* ignore */
+        }
         resolve(v);
       };
+      finishOkRef = finishOk;
 
       const onFrameReady = () => {
         if (settled || !hasValidMeta()) return;
@@ -1183,21 +1254,9 @@
           finishOk();
           return;
         }
-        // iOS WebKit often stops at readyState=1 (HAVE_METADATA) until nudged to decode frame 0
-        if (!nudged) {
-          nudged = true;
-          try {
-            const p = v.play();
-            if (p && typeof p.then === 'function') {
-              p.then(() => {
-                if (settled) return;
-                v.pause();
-                if (hasValidMeta() && v.readyState >= 2) finishOk();
-              }).catch(() => {});
-            }
-          } catch {
-            /* ignore autoplay denial */
-          }
+        if (!metaNudged) {
+          metaNudged = true;
+          kickstart();
           try {
             if (v.currentTime === 0) {
               v.currentTime = Math.min(0.01, Math.max(0.001, v.duration * 0.01));
@@ -1215,10 +1274,13 @@
         if (settled) return;
         settled = true;
         cleanup();
-        reject(new Error(errDecodeMsg));
+        const code = v.error ? v.error.code : 0;
+        const err = new Error(errDecodeMsg);
+        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code };
+        reject(err);
       };
 
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         if (settled) return;
         if (hasValidMeta()) {
           finishOk();
@@ -1226,15 +1288,30 @@
         }
         settled = true;
         cleanup();
-        reject(new Error(errTimeoutMsg));
+        const code = v.error ? v.error.code : 0;
+        const err = new Error(errTimeoutMsg);
+        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code };
+        reject(err);
       }, timeoutMs);
 
       v.addEventListener('loadeddata', onFrameReady);
       v.addEventListener('canplay', onFrameReady);
+      v.addEventListener('playing', onFrameReady);
+      v.addEventListener('timeupdate', onFrameReady);
       v.addEventListener('seeked', onFrameReady);
       v.addEventListener('loadedmetadata', onMeta);
       v.addEventListener('error', onError);
     });
+
+    const triggerInitialLoad = () => {
+      if (!IS_MOBILE) return;
+      kickstart();
+      delayedKickTimer = setTimeout(() => {
+        if (!settled && v.readyState < 2) kickstart();
+      }, 350);
+    };
+
+    return { promise, triggerInitialLoad };
   }
 
   function seekVideo(videoEl, timeSec, timeoutMs = SEEK_TIMEOUT_MS) {
@@ -1265,22 +1342,88 @@
     });
   }
 
-  async function probeVideoElement(objectUrl, filename) {
+  async function tryProbeOnce(loadOpts, timeoutMs, decodeMsg, timeoutMsg) {
     const v = createHiddenVideoEl(true);
-    const readyPromise = waitForVideoElementReady(
+    const { promise, triggerInitialLoad } = createVideoReadyWaiter(
       v,
-      PROBE_TIMEOUT_MS,
-      `瀏覽器無法解碼「${filename}」，建議改用 H.264 MP4 或使用 Safari / 支援該編碼的瀏覽器`,
-      `讀取「${filename}」逾時或格式不支援`
+      timeoutMs,
+      decodeMsg,
+      timeoutMsg
     );
-    v.src = objectUrl;
-    v.load();
+    attachAndLoadVideo(v, loadOpts);
+    triggerInitialLoad();
     try {
-      return await readyPromise;
+      await promise;
+      return v;
     } catch (err) {
       destroyHiddenVideoEl(v);
       throw err;
     }
+  }
+
+  async function probeVideoFile(file, initialUrl) {
+    const filename = file.name;
+    const decodeMsg = `瀏覽器無法解碼「${filename}」，建議改用 H.264 MP4 或使用 Safari / 支援該編碼的瀏覽器`;
+    const timeoutMsg = `讀取「${filename}」逾時或格式不支援`;
+    const mime = inferVideoMime(file);
+    let lastErr = null;
+
+    // Stage 1: Direct blob URL (with <source> element on iOS WebKit + immediate muted play kickstart)
+    try {
+      const v = await tryProbeOnce(
+        { url: initialUrl, mime, useSourceTag: IS_IOS },
+        IS_MOBILE ? 9000 : PROBE_TIMEOUT_MS,
+        decodeMsg,
+        timeoutMsg
+      );
+      return { videoEl: v, objectUrl: initialUrl };
+    } catch (err) {
+      lastErr = err;
+    }
+
+    // Stage 2 (mobile fallback): Materialize lazy iOS Photo Library File into in-memory Blob
+    let memUrl = null;
+    let memBlob = null;
+    if (IS_MOBILE && file.size > 0 && file.size <= 150 * 1024 * 1024) {
+      try {
+        const arrBuf = await file.arrayBuffer();
+        memBlob = new Blob([arrBuf], { type: mime });
+        memUrl = URL.createObjectURL(memBlob);
+        const v2 = await tryProbeOnce(
+          { url: memUrl, mime, useSourceTag: false },
+          12000,
+          decodeMsg,
+          timeoutMsg
+        );
+        URL.revokeObjectURL(initialUrl);
+        return { videoEl: v2, objectUrl: memUrl };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    // Stage 3 (iOS fallback): Assign Blob directly to video.srcObject if supported by WebKit
+    if (IS_IOS && memBlob && 'srcObject' in HTMLVideoElement.prototype) {
+      try {
+        const v3 = await tryProbeOnce(
+          { blob: memBlob },
+          8000,
+          decodeMsg,
+          timeoutMsg
+        );
+        URL.revokeObjectURL(initialUrl);
+        return { videoEl: v3, objectUrl: memUrl || initialUrl };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (memUrl) URL.revokeObjectURL(memUrl);
+    const d = lastErr?.mediaDiag;
+    const diagText = d
+      ? `（rs=${d.rs}/ns=${d.ns}/err=${d.err}，類型 ${file.type || '未知'}，${formatBytes(file.size)}）`
+      : '';
+    throw new Error(`${lastErr?.message || timeoutMsg}${diagText}`);
   }
 
   function computeFrameMetrics(imgData, w, h, prevLuma) {
@@ -1415,11 +1558,13 @@
   }
 
   async function analyzeLocalVideoFile(file, targetSeconds, strategy) {
-    const objectUrl = URL.createObjectURL(file);
+    let objectUrl = URL.createObjectURL(file);
     let probeEl = null;
 
     try {
-      probeEl = await probeVideoElement(objectUrl, file.name);
+      const probed = await probeVideoFile(file, objectUrl);
+      probeEl = probed.videoEl;
+      objectUrl = probed.objectUrl;
       const duration = Math.round(probeEl.duration * 1000) / 1000;
       const width = probeEl.videoWidth;
       const height = probeEl.videoHeight;
@@ -2453,14 +2598,18 @@
 
     try {
       videoEncoder.configure(encCfg);
-      const readyPromise = waitForVideoElementReady(
+      const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
         recVideo,
         PROBE_TIMEOUT_MS,
         '無法載入影片進行編碼',
         '載入影片串流逾時'
       );
-      recVideo.src = video.objectUrl;
-      recVideo.load();
+      attachAndLoadVideo(recVideo, {
+        url: video.objectUrl,
+        mime: inferVideoMime(video.file),
+        useSourceTag: IS_IOS,
+      });
+      triggerInitialLoad();
       await readyPromise;
 
       await seekVideo(recVideo, start, 6000);
@@ -2719,14 +2868,18 @@
     let destNode = null;
 
     try {
-      const readyPromise = waitForVideoElementReady(
+      const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
         recVideo,
         PROBE_TIMEOUT_MS,
         '無法載入影片進行輸出',
         '載入輸出串流逾時'
       );
-      recVideo.src = video.objectUrl;
-      recVideo.load();
+      attachAndLoadVideo(recVideo, {
+        url: video.objectUrl,
+        mime: inferVideoMime(video.file),
+        useSourceTag: IS_IOS,
+      });
+      triggerInitialLoad();
       await readyPromise;
 
       await seekVideo(recVideo, start, 6000);
@@ -3633,6 +3786,7 @@
       el.emptyState.classList.remove('is-hidden');
       el.inspectorStage.classList.add('is-hidden');
       el.playerVideo.pause();
+      el.playerVideo.replaceChildren();
       el.playerVideo.removeAttribute('src');
       el.playerVideo.load();
       return;
@@ -3711,10 +3865,17 @@
         state.previewMode === 'exported' && video.exportResult
           ? video.exportResult.url
           : video.objectUrl;
+      const targetMime =
+        state.previewMode === 'exported' && video.exportResult
+          ? video.exportResult.mimeType || 'video/mp4'
+          : inferVideoMime(video.file);
       el.playerVideo.pause();
       el.playerVideo.loop = state.previewMode === 'exported';
-      el.playerVideo.src = targetSrc;
-      el.playerVideo.load();
+      attachAndLoadVideo(el.playerVideo, {
+        url: targetSrc,
+        mime: targetMime,
+        useSourceTag: IS_IOS,
+      });
       updatePlayButtonState();
     }
   }
