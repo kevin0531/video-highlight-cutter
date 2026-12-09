@@ -1870,8 +1870,23 @@
           display: flex;
         }
 
-        body.has-videos[data-mobile-tab='export'] #exportCombinedBtn {
+        body.has-videos[data-mobile-tab='export'] #exportCombinedBtn,
+        body.has-videos[data-mobile-tab='export'] #downloadAllSeparateBtn {
           display: none;
+        }
+
+        body.has-videos[data-mobile-tab='export'] #downloadZipBtn:disabled {
+          display: none;
+        }
+
+        body.has-videos[data-mobile-tab='export'] #batchExportBtn {
+          background: var(--bg-surface);
+          color: var(--text-primary);
+          border-color: var(--border-strong);
+        }
+
+        body.has-videos[data-mobile-tab='export'] #downloadZipBtn {
+          grid-column: 1 / -1;
         }
 
         body.has-videos[data-mobile-tab='export'] .combined-export-panel {
@@ -2411,6 +2426,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261209j" defer></script>
+    <script src="./app.js?v=20261209k" defer></script>
   </body>
 </html>

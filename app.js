@@ -5092,7 +5092,7 @@
 
     el.batchExportBtn.disabled = total === 0 || state.isBusy;
     el.batchExportBtn.textContent =
-      total > 0 ? `一鍵批次輸出全部 (${total} 支)` : '一鍵批次輸出全部';
+      total > 0 ? `分別輸出各支短片 (${total} 支)` : '分別輸出各支短片';
 
     el.downloadAllSeparateBtn.disabled = exportedCount === 0 || state.isBusy;
     el.downloadZipBtn.disabled = exportedCount === 0 || state.isBusy;
