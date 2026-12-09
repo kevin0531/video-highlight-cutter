@@ -27,6 +27,13 @@
     { url: './samples/demo_kamakura_slowmo.mp4', filename: 'demo_kamakura_slowmo.mp4' },
   ];
 
+  const STRATEGY_LABELS = {
+    balanced: '綜合',
+    motion: '動態',
+    audio: '聲音',
+    visual: '質感',
+  };
+
   const state = {
     videos: [],
     selectedId: null,
@@ -162,18 +169,20 @@
   }
 
   function initFormatBadge() {
+    if (!el.formatBadge) return;
     const hasWebCodecs =
       typeof window.VideoEncoder === 'function' && typeof window.VideoFrame === 'function';
     if (hasWebCodecs) {
-      el.formatBadge.textContent = '輸出 MP4（原幀率硬體引擎）';
+      el.formatBadge.classList.add('is-hidden');
       return;
     }
     const profiles = detectRecorderProfiles(true);
     if (profiles.length === 0) {
-      el.formatBadge.textContent = '此瀏覽器不支援錄製輸出';
+      el.formatBadge.textContent = '此瀏覽器不支援輸出';
+      el.formatBadge.classList.remove('is-hidden');
       return;
     }
-    el.formatBadge.textContent = `輸出 ${profiles[0].label} 格式`;
+    el.formatBadge.classList.add('is-hidden');
   }
 
   function ensureAudioContext() {
@@ -2485,6 +2494,7 @@
         },
         signals,
         selection,
+        strategy: strategy || state.strategy,
         clipMeta,
         speed: defaultSpeed,
         muteAudio: state.defaultMuteAudio,
@@ -4815,7 +4825,7 @@
       el.outputTargetLabel.textContent = `輸出目標：${state.outputParentHandle.name} / ${sub}`;
       el.chooseOutputDirBtn.textContent = `目標：${state.outputParentHandle.name}`;
     } else if (IS_MOBILE) {
-      el.outputTargetLabel.textContent = `輸出目標：直接下載或分享保存（ZIP 內含 ${sub}）`;
+      el.outputTargetLabel.textContent = '輸出目標：直接下載或分享保存';
       el.chooseOutputDirBtn.textContent = '設定輸出資料夾';
     } else {
       el.outputTargetLabel.textContent = `輸出目標：尚未指定資料夾（一鍵輸出將自動分別下載，ZIP 內含 ${sub}）`;
@@ -4874,7 +4884,7 @@
       }
       if (el.dropzoneHint) {
         el.dropzoneHint.textContent =
-          '建議一次選取 1–5 支短片以維持最佳流暢度；支援單支下載、合併成一部影片，或打包下載 ZIP';
+          '建議一次選取 1–5 支短片以維持最佳流暢度；支援分別輸出各支短片或合併成一部影片';
       }
     } else {
       if (el.pickFilesBtn) {
@@ -5223,6 +5233,28 @@
       secLabel.appendChild(makeSpan('秒'));
       rowBottom.appendChild(secLabel);
 
+      const stratLabel = document.createElement('label');
+      stratLabel.className = 'row-sec-control';
+      stratLabel.dataset.action = 'stop-prop';
+      stratLabel.title = '調整這支影片的挑選偏好';
+      stratLabel.appendChild(makeSpan('偏好'));
+
+      const stratSelect = document.createElement('select');
+      stratSelect.className = 'row-strategy-select';
+      stratSelect.dataset.action = 'row-strategy';
+      stratSelect.dataset.id = video.id;
+      stratSelect.setAttribute('aria-label', `${video.name} 挑選偏好`);
+      const curStrat = video.strategy || state.strategy;
+      for (const [val, text] of Object.entries(STRATEGY_LABELS)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        if (val === curStrat) opt.selected = true;
+        stratSelect.appendChild(opt);
+      }
+      stratLabel.appendChild(stratSelect);
+      rowBottom.appendChild(stratLabel);
+
       if (video.meta.isSlowMo || (video.speed && video.speed < 1)) {
         rowBottom.appendChild(makeSpan(`慢動作 ${video.speed}×`, 'status-pill is-busy'));
       }
@@ -5422,11 +5454,22 @@
 
   function updatePlayButtonState() {
     const paused = el.playerVideo.paused;
-    el.playHighlightBtn.textContent = paused
+    const isPlayingHighlight =
+      !paused && (state.previewMode === 'exported' || state.loopHighlight);
+    const isPlayingFull =
+      !paused && state.previewMode === 'original' && !state.loopHighlight;
+
+    el.playHighlightBtn.textContent = isPlayingHighlight
       ? state.previewMode === 'exported'
+        ? '暫停輸出'
+        : '暫停精華'
+      : state.previewMode === 'exported'
         ? '播放輸出'
-        : '播放精華'
-      : '暫停';
+        : '播放精華';
+
+    if (el.playFullBtn) {
+      el.playFullBtn.textContent = isPlayingFull ? '暫停原片' : '播放原片';
+    }
   }
 
   function getRenderedVideoBox(video) {
@@ -5599,6 +5642,23 @@
       : `動態 ${Math.round(bd.motion * 100)} · 質感 ${Math.round(bd.visual * 100)}`;
 
     el.activeSecondsInput.value = video.selection.targetSeconds;
+    if (el.clipSecondsInput) {
+      el.clipSecondsInput.value = video.selection.targetSeconds;
+    }
+    if (el.clipPresetPills) {
+      for (const btn of el.clipPresetPills.querySelectorAll('.pill-btn')) {
+        const val = Number(btn.dataset.seconds);
+        btn.classList.toggle('is-active', Math.abs(val - video.selection.targetSeconds) < 0.01);
+      }
+    }
+    if (el.clipStrategyControl) {
+      const clipStrat = video.strategy || state.strategy;
+      for (const btn of el.clipStrategyControl.querySelectorAll('.seg-btn')) {
+        const active = btn.dataset.strategy === clipStrat;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    }
     el.activeSpeedSelect.value = String(video.speed || 1);
     el.activeMuteCheckbox.checked = Boolean(video.muteAudio);
     el.playerVideo.muted = state.previewMode === 'original' ? Boolean(video.muteAudio) : false;
@@ -5721,10 +5781,12 @@
     }
   }
 
-  function reselectVideo(videoId, targetSeconds, strategy = state.strategy) {
+  function reselectVideo(videoId, targetSeconds, strategy) {
     const video = state.videos.find((v) => v.id === videoId);
     if (!video) return;
-    video.selection = selectHighlight(video.signals, targetSeconds, strategy, video.speed || 1);
+    const effStrategy = strategy || video.strategy || state.strategy;
+    video.strategy = effStrategy;
+    video.selection = selectHighlight(video.signals, targetSeconds, effStrategy, video.speed || 1);
     renderQueue();
     if (state.selectedId === videoId) {
       renderStage(false);
@@ -5736,6 +5798,14 @@
 
   function applySecondsToAll(secondsVal) {
     const sec = Math.max(0.5, Math.min(120, Number(secondsVal) || 2));
+    if (state.videos.length > 0) {
+      const ok = window.confirm(`確定要將全部 ${state.videos.length} 支短片的秒數替換為 ${sec} 秒嗎？`);
+      if (!ok) {
+        el.globalSecondsInput.value = state.globalSeconds;
+        updateTopBarState();
+        return;
+      }
+    }
     state.globalSeconds = sec;
     el.globalSecondsInput.value = sec;
     if (!state.subFolderCustom) {
@@ -5747,7 +5817,8 @@
 
     if (state.videos.length === 0) return;
     for (const v of state.videos) {
-      v.selection = selectHighlight(v.signals, sec, state.strategy, v.speed || 1);
+      const clipStrat = v.strategy || state.strategy;
+      v.selection = selectHighlight(v.signals, sec, clipStrat, v.speed || 1);
     }
     renderQueue();
     renderStage(false);
@@ -5755,6 +5826,13 @@
   }
 
   function applyStrategyToAll(strategy) {
+    if (state.videos.length > 0) {
+      const label = STRATEGY_LABELS[strategy] || strategy;
+      const ok = window.confirm(
+        `確定要將全部 ${state.videos.length} 支短片的挑選偏好替換為「${label}」嗎？`
+      );
+      if (!ok) return;
+    }
     state.strategy = strategy;
     for (const btn of el.strategyControl.querySelectorAll('.seg-btn')) {
       const active = btn.dataset.strategy === strategy;
@@ -5763,10 +5841,15 @@
     }
     if (state.videos.length === 0) return;
     for (const v of state.videos) {
+      v.strategy = strategy;
       v.selection = selectHighlight(v.signals, v.selection.targetSeconds, strategy, v.speed || 1);
     }
     renderQueue();
     renderStage(false);
+    showBanner(
+      `已將全部 ${state.videos.length} 支影片的挑選偏好替換為「${STRATEGY_LABELS[strategy] || strategy}」`,
+      'success'
+    );
   }
 
   function updateRowProgressText(videoId, pct) {
@@ -6117,7 +6200,7 @@
           );
         } else if (IS_MOBILE && okCount > 1) {
           showBanner(
-            `已完成全部 ${okCount} 支精華短片！請點選「打包下載 ZIP」一次保存，或在影片清單逐支下載／分享存回相簿`,
+            `已完成全部 ${okCount} 支精華短片！請至「清單」逐支下載／分享保存，或點選下方合併成一部影片`,
             'success'
           );
         } else {
@@ -6313,7 +6396,9 @@
     const video = getSelectedVideo();
     if (!video) return;
 
-    if (!el.playerVideo.paused) {
+    const isPlayingHighlight =
+      !el.playerVideo.paused && (state.previewMode === 'exported' || state.loopHighlight);
+    if (isPlayingHighlight) {
       el.playerVideo.pause();
       updatePlayButtonState();
       return;
@@ -6334,6 +6419,15 @@
   function playFullSource() {
     const video = getSelectedVideo();
     if (!video) return;
+
+    const isPlayingFull =
+      !el.playerVideo.paused && state.previewMode === 'original' && !state.loopHighlight;
+    if (isPlayingFull) {
+      el.playerVideo.pause();
+      updatePlayButtonState();
+      return;
+    }
+
     if (state.previewMode !== 'original') {
       state.previewMode = 'original';
       renderStage(true);
@@ -6839,7 +6933,7 @@
       const video = getSelectedVideo();
       if (!video) return;
       video.speed = Number(e.target.value) || 1;
-      reselectVideo(video.id, video.selection.targetSeconds, state.strategy);
+      reselectVideo(video.id, video.selection.targetSeconds, video.strategy || state.strategy);
     });
 
     el.activeMuteCheckbox.addEventListener('change', (e) => {
@@ -6900,7 +6994,7 @@
     el.resetAutoBtn.addEventListener('click', () => {
       const video = getSelectedVideo();
       if (!video) return;
-      reselectVideo(video.id, video.selection.targetSeconds, state.strategy);
+      reselectVideo(video.id, video.selection.targetSeconds, video.strategy || state.strategy);
     });
 
     el.activeSecondsInput.addEventListener('change', () => {
@@ -6908,8 +7002,41 @@
       if (!video) return;
       const sec = Math.max(0.5, Math.min(120, Number(el.activeSecondsInput.value) || 3));
       el.activeSecondsInput.value = sec;
-      reselectVideo(video.id, sec, state.strategy);
+      reselectVideo(video.id, sec, video.strategy || state.strategy);
     });
+
+    if (el.clipPresetPills) {
+      el.clipPresetPills.addEventListener('click', (e) => {
+        const btn = e.target.closest('.pill-btn');
+        const video = getSelectedVideo();
+        if (!btn || !video) return;
+        const sec = Number(btn.dataset.seconds) || 2;
+        reselectVideo(video.id, sec, video.strategy || state.strategy);
+      });
+    }
+
+    if (el.clipSecondsInput) {
+      const applyClipSec = () => {
+        const video = getSelectedVideo();
+        if (!video) return;
+        const sec = Math.max(0.5, Math.min(120, Number(el.clipSecondsInput.value) || 2));
+        el.clipSecondsInput.value = sec;
+        reselectVideo(video.id, sec, video.strategy || state.strategy);
+      };
+      el.clipSecondsInput.addEventListener('change', applyClipSec);
+      el.clipSecondsInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') applyClipSec();
+      });
+    }
+
+    if (el.clipStrategyControl) {
+      el.clipStrategyControl.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        const video = getSelectedVideo();
+        if (!btn || !video) return;
+        reselectVideo(video.id, video.selection.targetSeconds, btn.dataset.strategy);
+      });
+    }
 
     el.exportSingleBtn.addEventListener('click', () => {
       const video = getSelectedVideo();
@@ -6944,7 +7071,7 @@
         return;
       }
 
-      if (e.target.closest('[data-action="row-seconds"]')) {
+      if (e.target.closest('[data-action="row-seconds"]') || e.target.closest('[data-action="row-strategy"]')) {
         e.stopPropagation();
         return;
       }
@@ -6968,11 +7095,20 @@
         }
         return;
       }
+      const stratSelect = e.target.closest('[data-action="row-strategy"]');
+      if (stratSelect) {
+        const target = state.videos.find((v) => v.id === stratSelect.dataset.id);
+        if (target) {
+          reselectVideo(target.id, target.selection.targetSeconds, stratSelect.value);
+        }
+        return;
+      }
       const input = e.target.closest('[data-action="row-seconds"]');
       if (!input) return;
+      const target = state.videos.find((v) => v.id === input.dataset.id);
       const sec = Math.max(0.5, Math.min(120, Number(input.value) || 2));
       input.value = sec;
-      reselectVideo(input.dataset.id, sec, state.strategy);
+      reselectVideo(input.dataset.id, sec, target?.strategy || state.strategy);
     });
 
     el.playerVideo.addEventListener('loadedmetadata', () => {
@@ -7038,7 +7174,10 @@
       'globalSecondsGroup',
       'strategyGroup',
       'exportOptsGroup',
-      'mobileTrimGlobalsSlot',
+      'mobileQueueGlobalsSlot',
+      'clipPresetPills',
+      'clipSecondsInput',
+      'clipStrategyControl',
       'presetPills',
       'globalSecondsInput',
       'applyAllSecondsBtn',
@@ -7156,18 +7295,18 @@
       !el.globalSecondsGroup ||
       !el.strategyGroup ||
       !el.exportOptsGroup ||
-      !el.mobileTrimGlobalsSlot
+      !el.mobileQueueGlobalsSlot
     ) {
       return;
     }
     const isNarrow =
       typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
     if (isNarrow) {
-      if (el.globalSecondsGroup.parentElement !== el.mobileTrimGlobalsSlot) {
-        el.mobileTrimGlobalsSlot.appendChild(el.globalSecondsGroup);
+      if (el.globalSecondsGroup.parentElement !== el.mobileQueueGlobalsSlot) {
+        el.mobileQueueGlobalsSlot.appendChild(el.globalSecondsGroup);
       }
-      if (el.strategyGroup.parentElement !== el.mobileTrimGlobalsSlot) {
-        el.mobileTrimGlobalsSlot.appendChild(el.strategyGroup);
+      if (el.strategyGroup.parentElement !== el.mobileQueueGlobalsSlot) {
+        el.mobileQueueGlobalsSlot.appendChild(el.strategyGroup);
       }
     } else {
       if (el.globalSecondsGroup.parentElement !== el.topbarControls) {

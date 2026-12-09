@@ -1272,6 +1272,38 @@
         outline: none;
       }
 
+      .row-strategy-select {
+        background: var(--bg-panel);
+        border: 1px solid var(--border-strong);
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-primary);
+        cursor: pointer;
+      }
+
+      .row-strategy-select:focus {
+        border-color: var(--accent);
+        outline: none;
+      }
+
+      .queue-scroll-body {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+      }
+
+      .mobile-queue-globals-slot {
+        display: none;
+      }
+
+      .clip-trim-controls {
+        display: none;
+      }
+
       .row-status-group {
         display: flex;
         align-items: center;
@@ -1460,10 +1492,6 @@
         gap: 14px;
       }
 
-      .mobile-trim-globals-slot {
-        display: none;
-      }
-
       @media (max-width: 720px) {
         .desktop-only-control {
           display: none !important;
@@ -1473,10 +1501,23 @@
           display: none !important;
         }
 
-        .mobile-trim-globals-slot {
+        .clip-trim-controls {
           display: flex;
           flex-direction: column;
           gap: 8px;
+        }
+
+        .mobile-queue-globals-slot {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          padding: 8px 12px 2px;
+        }
+
+        .row-strategy-select {
+          font-size: 16px;
+          min-height: 36px;
+          padding: 4px 8px;
         }
 
         .topbar {
@@ -1806,7 +1847,7 @@
         /* Scrollable bottom containers (only the active tab is shown) */
         body.has-videos .stage-controls-scroll,
         body.has-videos .topbar-export-group,
-        body.has-videos .queue-list {
+        body.has-videos .queue-scroll-body {
           order: 5;
           flex: 1 1 0;
           min-height: 0;
@@ -1824,13 +1865,13 @@
 
         body.has-videos .queue-header,
         body.has-videos .queue-empty,
-        body.has-videos .queue-list,
+        body.has-videos .queue-scroll-body,
         body.has-videos .combined-export-panel,
         body.has-videos .queue-footer {
           display: none;
         }
 
-        /* Tab 1: Trim (Timeline + per-clip export) */
+        /* Tab 1: Trim (Timeline + per-clip controls) */
         body.has-videos[data-mobile-tab='trim'] .subtitle-card {
           display: none;
         }
@@ -1838,7 +1879,7 @@
         /* Tab 2: Subtitle */
         body.has-videos[data-mobile-tab='subtitle'] .timeline-card,
         body.has-videos[data-mobile-tab='subtitle'] .stage-export-footer,
-        body.has-videos[data-mobile-tab='subtitle'] .mobile-trim-globals-slot {
+        body.has-videos[data-mobile-tab='subtitle'] .clip-trim-controls {
           display: none;
         }
 
@@ -1855,10 +1896,16 @@
           background: var(--bg-panel);
         }
 
-        body.has-videos[data-mobile-tab='queue'] .queue-list {
+        body.has-videos[data-mobile-tab='queue'] .queue-scroll-body {
           order: 6;
           display: flex;
-          padding: 8px 12px max(16px, env(safe-area-inset-bottom, 0px));
+          padding: 0 0 max(16px, env(safe-area-inset-bottom, 0px));
+          gap: 6px;
+        }
+
+        body.has-videos[data-mobile-tab='queue'] .queue-list {
+          overflow-y: visible;
+          padding: 6px 12px 0;
         }
 
         /* Tab 4: Export (Global settings + Batch/ZIP + Combined 1-video export) */
@@ -1871,11 +1918,8 @@
         }
 
         body.has-videos[data-mobile-tab='export'] #exportCombinedBtn,
-        body.has-videos[data-mobile-tab='export'] #downloadAllSeparateBtn {
-          display: none;
-        }
-
-        body.has-videos[data-mobile-tab='export'] #downloadZipBtn:disabled {
+        body.has-videos[data-mobile-tab='export'] #downloadAllSeparateBtn,
+        body.has-videos[data-mobile-tab='export'] #downloadZipBtn {
           display: none;
         }
 
@@ -1883,10 +1927,6 @@
           background: var(--bg-surface);
           color: var(--text-primary);
           border-color: var(--border-strong);
-        }
-
-        body.has-videos[data-mobile-tab='export'] #downloadZipBtn {
-          grid-column: 1 / -1;
         }
 
         body.has-videos[data-mobile-tab='export'] .combined-export-panel {
@@ -1912,7 +1952,7 @@
         <div class="topbar-brand">
           <h1 class="brand-title">精華短片快剪工具</h1>
           <span id="headerClipBadge" class="badge tabular">0 支影片</span>
-          <span id="formatBadge" class="badge badge-accent">偵測輸出格式中</span>
+          <span id="formatBadge" class="badge badge-accent is-hidden"></span>
           <button id="mobileQuickAddBtn" type="button" class="btn btn-secondary btn-sm mobile-add-btn">
             ＋ 新增
           </button>
@@ -2105,7 +2145,7 @@
                   播放精華
                 </button>
                 <button id="playFullBtn" type="button" class="btn btn-secondary btn-sm">
-                  完整原片
+                  播放原片
                 </button>
               </div>
               <div class="transport-readout tabular">
@@ -2354,7 +2394,46 @@
                 </a>
               </div>
             </div>
-            <div id="mobileTrimGlobalsSlot" class="mobile-trim-globals-slot"></div>
+            <div class="clip-trim-controls">
+              <div class="control-group" role="group" aria-label="此影片分別秒數設定">
+                <span class="control-label">分別秒數</span>
+                <div class="preset-pills" id="clipPresetPills">
+                  <button type="button" class="pill-btn" data-seconds="1.5">1.5 秒</button>
+                  <button type="button" class="pill-btn" data-seconds="2">2 秒</button>
+                  <button type="button" class="pill-btn" data-seconds="3">3 秒</button>
+                </div>
+                <div class="inline-input-wrap">
+                  <input
+                    id="clipSecondsInput"
+                    class="num-input tabular"
+                    type="number"
+                    min="0.5"
+                    max="120"
+                    step="0.5"
+                    value="2"
+                    aria-label="此影片自訂秒數"
+                  />
+                  <span class="unit-label">秒</span>
+                </div>
+              </div>
+              <div class="control-group" role="group" aria-label="此影片挑選偏好">
+                <span class="control-label">挑選偏好</span>
+                <div class="segmented" id="clipStrategyControl">
+                  <button type="button" class="seg-btn is-active" data-strategy="balanced" aria-pressed="true">
+                    綜合
+                  </button>
+                  <button type="button" class="seg-btn" data-strategy="motion" aria-pressed="false">
+                    動態
+                  </button>
+                  <button type="button" class="seg-btn" data-strategy="audio" aria-pressed="false">
+                    聲音
+                  </button>
+                  <button type="button" class="seg-btn" data-strategy="visual" aria-pressed="false">
+                    質感
+                  </button>
+                </div>
+              </div>
+            </div>
             </div>
           </div>
         </section>
@@ -2393,7 +2472,10 @@
             </button>
           </div>
 
-          <ul id="queueList" class="queue-list" role="listbox" aria-label="已載入的影片"></ul>
+          <div class="queue-scroll-body">
+            <div id="mobileQueueGlobalsSlot" class="mobile-queue-globals-slot"></div>
+            <ul id="queueList" class="queue-list" role="listbox" aria-label="已載入的影片"></ul>
+          </div>
 
           <div class="combined-export-panel" aria-label="合併全部精華成一部影片">
             <div class="combined-export-head">
@@ -2426,6 +2508,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261209k" defer></script>
+    <script src="./app.js?v=20261209q" defer></script>
   </body>
 </html>
