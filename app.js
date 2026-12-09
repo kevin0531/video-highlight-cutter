@@ -1137,11 +1137,135 @@
     v.setAttribute('playsinline', '');
     v.setAttribute('webkit-playsinline', '');
     v.preload = 'auto';
-    // Keep 2x2 px inside viewport (opacity 0.001) so iOS WebKit does not defer frame decoding
+    // Keep 16x16 px unoccluded in viewport (z-index 9999, opacity 0.01) so iOS WebKit never treats it as hidden
     v.style.cssText =
-      'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-1;';
+      'position:fixed;left:0;top:0;width:16px;height:16px;opacity:0.01;pointer-events:none;z-index:9999;';
     document.body.appendChild(v);
     return v;
+  }
+
+  function inspectAndFaststartMp4Mov(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const boxes = [];
+    let pos = 0;
+    while (pos + 8 <= u8.length) {
+      let size = dv.getUint32(pos, false);
+      const type = readAscii(u8, pos + 4, 4);
+      let headerLen = 8;
+      if (size === 1 && pos + 16 <= u8.length) {
+        const hi = dv.getUint32(pos + 8, false);
+        const lo = dv.getUint32(pos + 12, false);
+        size = hi * 4294967296 + lo;
+        headerLen = 16;
+      } else if (size === 0) {
+        size = u8.length - pos;
+      }
+      if (size < headerLen || pos + size > u8.length) break;
+      boxes.push({ type, start: pos, end: pos + size, size });
+      pos += size;
+    }
+
+    const moovIdx = boxes.findIndex((b) => b.type === 'moov');
+    const mdatIdx = boxes.findIndex((b) => b.type === 'mdat');
+    if (moovIdx < 0) return { parts: null, relocated: false, codec: '' };
+
+    const moovBox = boxes[moovIdx];
+    const moovSlice = u8.subarray(moovBox.start, moovBox.end);
+    const sdv = new DataView(moovSlice.buffer, moovSlice.byteOffset, moovSlice.byteLength);
+    const moovHdr = sdv.getUint32(0, false) === 1 ? 16 : 8;
+    let videoCodec = '';
+    iterIsoBoxes(moovSlice, sdv, moovHdr, moovSlice.length, (type, tStart, tEnd) => {
+      if (videoCodec || type !== 'trak') return;
+      let isVide = false;
+      let foundFourcc = '';
+      iterIsoBoxes(moovSlice, sdv, tStart, tEnd, (cType, cStart, cEnd) => {
+        if (cType !== 'mdia') return;
+        iterIsoBoxes(moovSlice, sdv, cStart, cEnd, (mType, mStart, mEnd) => {
+          if (mType === 'hdlr' && mStart + 12 <= mEnd) {
+            if (readAscii(moovSlice, mStart + 8, 4) === 'vide') isVide = true;
+          } else if (mType === 'minf') {
+            iterIsoBoxes(moovSlice, sdv, mStart, mEnd, (nType, nStart, nEnd) => {
+              if (nType !== 'stbl') return;
+              iterIsoBoxes(moovSlice, sdv, nStart, nEnd, (sType, sStart, sEnd) => {
+                if (sType === 'stsd' && sStart + 16 <= sEnd) {
+                  foundFourcc = readAscii(moovSlice, sStart + 12, 4);
+                }
+              });
+            });
+          }
+        });
+      });
+      if (isVide && foundFourcc) videoCodec = foundFourcc;
+    });
+
+    if (mdatIdx < 0 || moovIdx < mdatIdx) {
+      return { parts: null, relocated: false, codec: videoCodec };
+    }
+
+    const moovCopy = u8.slice(moovBox.start, moovBox.end);
+    const moovLen = moovCopy.length;
+    const insertAfterIdx = boxes[0]?.type === 'ftyp' ? 0 : -1;
+    const insertBytePos = insertAfterIdx >= 0 ? boxes[insertAfterIdx].end : 0;
+
+    const mdv = new DataView(moovCopy.buffer, moovCopy.byteOffset, moovCopy.byteLength);
+    const CONTAINER_TYPES = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts']);
+    let overflowed = false;
+
+    function patchOffsets(start, end) {
+      iterIsoBoxes(moovCopy, mdv, start, end, (type, cStart, cEnd) => {
+        if (overflowed) return;
+        if (CONTAINER_TYPES.has(type)) {
+          patchOffsets(cStart, cEnd);
+        } else if (type === 'stco' && cStart + 8 <= cEnd) {
+          const count = mdv.getUint32(cStart + 4, false);
+          const maxCount = Math.min(count, Math.floor((cEnd - cStart - 8) / 4));
+          for (let i = 0; i < maxCount; i++) {
+            const offPos = cStart + 8 + i * 4;
+            const oldOff = mdv.getUint32(offPos, false);
+            if (oldOff >= insertBytePos && oldOff < moovBox.start) {
+              const nextOff = oldOff + moovLen;
+              if (nextOff > 0xffffffff) {
+                overflowed = true;
+                return;
+              }
+              mdv.setUint32(offPos, nextOff >>> 0, false);
+            }
+          }
+        } else if (type === 'co64' && cStart + 8 <= cEnd) {
+          const count = mdv.getUint32(cStart + 4, false);
+          const maxCount = Math.min(count, Math.floor((cEnd - cStart - 8) / 8));
+          for (let i = 0; i < maxCount; i++) {
+            const offPos = cStart + 8 + i * 8;
+            const hi = mdv.getUint32(offPos, false);
+            const lo = mdv.getUint32(offPos + 4, false);
+            const oldOff = hi * 4294967296 + lo;
+            if (oldOff >= insertBytePos && oldOff < moovBox.start) {
+              const nextOff = oldOff + moovLen;
+              mdv.setUint32(offPos, Math.floor(nextOff / 4294967296) >>> 0, false);
+              mdv.setUint32(offPos + 4, nextOff >>> 0, false);
+            }
+          }
+        }
+      });
+    }
+
+    patchOffsets(moovHdr, moovLen);
+    if (overflowed) return { parts: null, relocated: false, codec: videoCodec };
+
+    const parts = [];
+    for (let i = 0; i < boxes.length; i++) {
+      if (i === moovIdx) continue;
+      if (i === insertAfterIdx) {
+        parts.push(u8.subarray(boxes[i].start, boxes[i].end));
+        parts.push(moovCopy);
+      } else {
+        if (insertAfterIdx < 0 && i === 0) {
+          parts.push(moovCopy);
+        }
+        parts.push(u8.subarray(boxes[i].start, boxes[i].end));
+      }
+    }
+    return { parts, relocated: true, codec: videoCodec };
   }
 
   function destroyHiddenVideoEl(v) {
@@ -1190,6 +1314,7 @@
     let metaFallbackTimer = null;
     let delayedKickTimer = null;
     let timer = null;
+    let lastPlayErr = '';
 
     const hasValidMeta = () =>
       Boolean(v.duration && Number.isFinite(v.duration) && v.videoWidth > 0 && v.videoHeight > 0);
@@ -1207,10 +1332,12 @@
               /* ignore */
             }
             if (hasValidMeta() && v.readyState >= 2) finishOkRef();
-          }).catch(() => {});
+          }).catch((e) => {
+            lastPlayErr = e?.name || 'playErr';
+          });
         }
-      } catch {
-        /* ignore autoplay denial */
+      } catch (e) {
+        lastPlayErr = e?.name || 'playThrow';
       }
     };
 
@@ -1276,7 +1403,7 @@
         cleanup();
         const code = v.error ? v.error.code : 0;
         const err = new Error(errDecodeMsg);
-        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code };
+        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code, pe: lastPlayErr };
         reject(err);
       };
 
@@ -1290,7 +1417,7 @@
         cleanup();
         const code = v.error ? v.error.code : 0;
         const err = new Error(errTimeoutMsg);
-        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code };
+        err.mediaDiag = { rs: v.readyState, ns: v.networkState, err: code, pe: lastPlayErr };
         reject(err);
       }, timeoutMs);
 
@@ -1365,65 +1492,120 @@
     const filename = file.name;
     const decodeMsg = `瀏覽器無法解碼「${filename}」，建議改用 H.264 MP4 或使用 Safari / 支援該編碼的瀏覽器`;
     const timeoutMsg = `讀取「${filename}」逾時或格式不支援`;
-    const mime = inferVideoMime(file);
+    const stageLogs = [];
+    const fmtDiag = (tag, err) => {
+      const d = err?.mediaDiag;
+      if (!d) return `${tag}:${err?.name || 'err'}`;
+      return `${tag}:rs${d.rs}/ns${d.ns}/e${d.err}${d.pe ? `/p:${d.pe}` : ''}`;
+    };
     let lastErr = null;
+    let sawNotAllowed = false;
 
-    // Stage 1: Direct blob URL (with <source> element on iOS WebKit + immediate muted play kickstart)
+    // Stage 1: Direct blob URL (fast path for desktop, Android, and faststart MP4)
     try {
       const v = await tryProbeOnce(
-        { url: initialUrl, mime, useSourceTag: IS_IOS },
-        IS_MOBILE ? 9000 : PROBE_TIMEOUT_MS,
+        { url: initialUrl, useSourceTag: false },
+        IS_MOBILE ? 6000 : PROBE_TIMEOUT_MS,
         decodeMsg,
         timeoutMsg
       );
       return { videoEl: v, objectUrl: initialUrl };
     } catch (err) {
       lastErr = err;
+      if (err?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+      stageLogs.push(fmtDiag('S1', err));
     }
 
-    // Stage 2 (mobile fallback): Materialize lazy iOS Photo Library File into in-memory Blob
-    let memUrl = null;
-    let memBlob = null;
+    // Stage 2 & 3 (mobile fallback): Read into memory, relocate moov atom to front (faststart), try video/mp4 & video/quicktime
+    let fastMp4Url = null;
+    let fastQtUrl = null;
+    let codecTag = '';
+    let faststarted = false;
     if (IS_MOBILE && file.size > 0 && file.size <= 150 * 1024 * 1024) {
       try {
         const arrBuf = await file.arrayBuffer();
-        memBlob = new Blob([arrBuf], { type: mime });
-        memUrl = URL.createObjectURL(memBlob);
-        const v2 = await tryProbeOnce(
-          { url: memUrl, mime, useSourceTag: false },
-          12000,
-          decodeMsg,
-          timeoutMsg
-        );
-        URL.revokeObjectURL(initialUrl);
-        return { videoEl: v2, objectUrl: memUrl };
-      } catch (err) {
-        lastErr = err;
+        const u8 = new Uint8Array(arrBuf);
+        const fsInfo = inspectAndFaststartMp4Mov(u8);
+        codecTag = fsInfo.codec || '';
+        faststarted = fsInfo.relocated;
+        const blobParts = fsInfo.parts || [u8];
+
+        const mp4Blob = new Blob(blobParts, { type: 'video/mp4' });
+        fastMp4Url = URL.createObjectURL(mp4Blob);
+
+        // Stage 2a: faststart video/mp4 via <source>
+        try {
+          const v2 = await tryProbeOnce(
+            { url: fastMp4Url, mime: 'video/mp4', useSourceTag: true },
+            8000,
+            decodeMsg,
+            timeoutMsg
+          );
+          URL.revokeObjectURL(initialUrl);
+          return { videoEl: v2, objectUrl: fastMp4Url };
+        } catch (err2) {
+          lastErr = err2;
+          if (err2?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+          stageLogs.push(fmtDiag('S2', err2));
+        }
+
+        // Stage 2b: faststart video/mp4 direct video.src
+        try {
+          const v2b = await tryProbeOnce(
+            { url: fastMp4Url, useSourceTag: false },
+            6000,
+            decodeMsg,
+            timeoutMsg
+          );
+          URL.revokeObjectURL(initialUrl);
+          return { videoEl: v2b, objectUrl: fastMp4Url };
+        } catch (err2b) {
+          lastErr = err2b;
+          if (err2b?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+          stageLogs.push(fmtDiag('S3', err2b));
+        }
+
+        // Stage 3: faststart video/quicktime direct video.src (if source is QuickTime MOV)
+        if (/\.mov$/i.test(filename) || file.type === 'video/quicktime') {
+          const qtBlob = new Blob(blobParts, { type: 'video/quicktime' });
+          fastQtUrl = URL.createObjectURL(qtBlob);
+          try {
+            const v3 = await tryProbeOnce(
+              { url: fastQtUrl, useSourceTag: false },
+              6000,
+              decodeMsg,
+              timeoutMsg
+            );
+            URL.revokeObjectURL(initialUrl);
+            URL.revokeObjectURL(fastMp4Url);
+            return { videoEl: v3, objectUrl: fastQtUrl };
+          } catch (err3) {
+            lastErr = err3;
+            if (err3?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+            stageLogs.push(fmtDiag('S4', err3));
+          }
+        }
+      } catch (readErr) {
+        stageLogs.push(`read:${readErr?.name || 'err'}`);
       }
     }
 
-    // Stage 3 (iOS fallback): Assign Blob directly to video.srcObject if supported by WebKit
-    if (IS_IOS && memBlob && 'srcObject' in HTMLVideoElement.prototype) {
-      try {
-        const v3 = await tryProbeOnce(
-          { blob: memBlob },
-          8000,
-          decodeMsg,
-          timeoutMsg
-        );
-        URL.revokeObjectURL(initialUrl);
-        return { videoEl: v3, objectUrl: memUrl || initialUrl };
-      } catch (err) {
-        lastErr = err;
-      }
-    }
+    if (fastMp4Url) URL.revokeObjectURL(fastMp4Url);
+    if (fastQtUrl) URL.revokeObjectURL(fastQtUrl);
 
-    if (memUrl) URL.revokeObjectURL(memUrl);
-    const d = lastErr?.mediaDiag;
-    const diagText = d
-      ? `（rs=${d.rs}/ns=${d.ns}/err=${d.err}，類型 ${file.type || '未知'}，${formatBytes(file.size)}）`
-      : '';
-    throw new Error(`${lastErr?.message || timeoutMsg}${diagText}`);
+    const lowPowerHint =
+      IS_IOS && sawNotAllowed ? '；偵測到系統阻擋自動解碼，請確認未開啟 iPhone「低耗電模式」並以 Safari 開啟' : '';
+    const extra = [
+      stageLogs.join(' | '),
+      codecTag ? `codec:${codecTag}` : '',
+      `fs:${faststarted ? 1 : 0}`,
+      IS_IOS ? 'iOS' : IS_MOBILE ? 'Mob' : 'Desk',
+      file.type || 'none',
+      formatBytes(file.size),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    throw new Error(`${lastErr?.message || timeoutMsg}${lowPowerHint}（${extra}）`);
   }
 
   function computeFrameMetrics(imgData, w, h, prevLuma) {
