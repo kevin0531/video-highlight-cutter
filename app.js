@@ -1122,6 +1122,470 @@
     return 'video/mp4';
   }
 
+  let iosUnlockedVideoEl = null;
+
+  function unlockIosVideoPool() {
+    if (!IS_IOS || typeof document === 'undefined' || !document.body) return;
+    if (!iosUnlockedVideoEl) {
+      iosUnlockedVideoEl = createHiddenVideoEl(true);
+    }
+    try {
+      const p = iosUnlockedVideoEl.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function parseMp4VideoTrackForWebCodecs(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let moovStart = -1;
+    let moovEnd = -1;
+    let pos = 0;
+    while (pos + 8 <= u8.length) {
+      let size = dv.getUint32(pos, false);
+      const type = readAscii(u8, pos + 4, 4);
+      let hdr = 8;
+      if (size === 1 && pos + 16 <= u8.length) {
+        size = dv.getUint32(pos + 8, false) * 4294967296 + dv.getUint32(pos + 12, false);
+        hdr = 16;
+      } else if (size === 0) {
+        size = u8.length - pos;
+      }
+      if (size < hdr || pos + size > u8.length) break;
+      if (type === 'moov') {
+        moovStart = pos + hdr;
+        moovEnd = pos + size;
+        break;
+      }
+      pos += size;
+    }
+    if (moovStart < 0) return null;
+
+    let bestTrack = null;
+
+    iterIsoBoxes(u8, dv, moovStart, moovEnd, (tType, tStart, tEnd) => {
+      if (bestTrack || tType !== 'trak') return;
+      let isVide = false;
+      let rotation = 0;
+      let tkhdW = 0;
+      let tkhdH = 0;
+      let mdhdTimescale = 0;
+      let mdhdDuration = 0;
+      let stsdRange = null;
+      let sttsRange = null;
+      let cttsRange = null;
+      let stszRange = null;
+      let stscRange = null;
+      let stcoRange = null;
+      let co64Range = null;
+      let stssRange = null;
+
+      iterIsoBoxes(u8, dv, tStart, tEnd, (cType, cStart, cEnd) => {
+        if (cType === 'tkhd' && cStart + 84 <= cEnd) {
+          const ver = u8[cStart];
+          const matOff = ver === 1 ? cStart + 52 : cStart + 40;
+          const dimOff = matOff + 36;
+          if (dimOff + 8 <= cEnd) {
+            const a = dv.getInt32(matOff, false) / 65536;
+            const b = dv.getInt32(matOff + 4, false) / 65536;
+            const angle = Math.round((Math.atan2(b, a) * 180) / Math.PI);
+            rotation = ((angle % 360) + 360) % 360;
+            if (rotation !== 0 && rotation !== 90 && rotation !== 180 && rotation !== 270) {
+              rotation = (Math.round(rotation / 90) * 90) % 360;
+            }
+            tkhdW = Math.round(dv.getUint32(dimOff, false) / 65536);
+            tkhdH = Math.round(dv.getUint32(dimOff + 4, false) / 65536);
+          }
+        } else if (cType === 'mdia') {
+          iterIsoBoxes(u8, dv, cStart, cEnd, (mType, mStart, mEnd) => {
+            if (mType === 'mdhd' && mStart + 20 <= mEnd) {
+              const ver = u8[mStart];
+              if (ver === 1 && mStart + 32 <= mEnd) {
+                mdhdTimescale = dv.getUint32(mStart + 20, false);
+                mdhdDuration =
+                  dv.getUint32(mStart + 24, false) * 4294967296 + dv.getUint32(mStart + 28, false);
+              } else {
+                mdhdTimescale = dv.getUint32(mStart + 12, false);
+                mdhdDuration = dv.getUint32(mStart + 16, false);
+              }
+            } else if (mType === 'hdlr' && mStart + 12 <= mEnd) {
+              if (readAscii(u8, mStart + 8, 4) === 'vide') isVide = true;
+            } else if (mType === 'minf') {
+              iterIsoBoxes(u8, dv, mStart, mEnd, (nType, nStart, nEnd) => {
+                if (nType !== 'stbl') return;
+                iterIsoBoxes(u8, dv, nStart, nEnd, (sType, sStart, sEnd) => {
+                  if (sType === 'stsd') stsdRange = [sStart, sEnd];
+                  else if (sType === 'stts') sttsRange = [sStart, sEnd];
+                  else if (sType === 'ctts') cttsRange = [sStart, sEnd];
+                  else if (sType === 'stsz') stszRange = [sStart, sEnd];
+                  else if (sType === 'stsc') stscRange = [sStart, sEnd];
+                  else if (sType === 'stco') stcoRange = [sStart, sEnd];
+                  else if (sType === 'co64') co64Range = [sStart, sEnd];
+                  else if (sType === 'stss') stssRange = [sStart, sEnd];
+                });
+              });
+            }
+          });
+        }
+      });
+
+      if (!isVide || !stsdRange || !sttsRange || !stszRange || !stscRange || (!stcoRange && !co64Range) || !mdhdTimescale) {
+        return;
+      }
+
+      // Parse VisualSampleEntry inside stsd
+      const [sdStart, sdEnd] = stsdRange;
+      if (sdStart + 16 > sdEnd) return;
+      const entryStart = sdStart + 8;
+      const entrySize = dv.getUint32(entryStart, false);
+      const entryEnd = Math.min(sdEnd, entryStart + entrySize);
+      const fourcc = readAscii(u8, entryStart + 4, 4);
+      if (entryStart + 86 > entryEnd) return;
+      const codedWidth = dv.getUint16(entryStart + 32, false) || tkhdW;
+      const codedHeight = dv.getUint16(entryStart + 34, false) || tkhdH;
+      if (!codedWidth || !codedHeight) return;
+
+      let codec = '';
+      let description = null;
+      const hex2 = (n) => n.toString(16).padStart(2, '0');
+
+      iterIsoBoxes(u8, dv, entryStart + 86, entryEnd, (bType, bStart, bEnd) => {
+        if (bType === 'avcC' && bEnd - bStart >= 4) {
+          description = u8.slice(bStart, bEnd);
+          codec = `avc1.${hex2(description[1])}${hex2(description[2])}${hex2(description[3])}`;
+        } else if (bType === 'hvcC' && bEnd - bStart >= 23) {
+          description = u8.slice(bStart, bEnd);
+          const profileSpace = (description[1] >> 6) & 0x03;
+          const tierFlag = (description[1] >> 5) & 0x01;
+          const profileIdc = description[1] & 0x1f;
+          const compat = dv.getUint32(bStart + 2, false);
+          let revCompat = 0;
+          for (let bit = 0; bit < 32; bit++) {
+            if (compat & (1 << bit)) revCompat |= 1 << (31 - bit);
+          }
+          const levelIdc = description[12];
+          const spacePrefix = ['', 'A', 'B', 'C'][profileSpace] || '';
+          const tierChar = tierFlag ? 'H' : 'L';
+          const tag = fourcc === 'hev1' ? 'hev1' : 'hvc1';
+          codec = `${tag}.${spacePrefix}${profileIdc}.${(revCompat >>> 0).toString(16).toUpperCase()}.${tierChar}${levelIdc}.B0`;
+        }
+      });
+
+      // Parse stsz (sample sizes)
+      const [szStart, szEnd] = stszRange;
+      if (szStart + 12 > szEnd) return;
+      const uniformSize = dv.getUint32(szStart + 4, false);
+      const sampleCount = dv.getUint32(szStart + 8, false);
+      if (sampleCount === 0 || sampleCount > 500000) return;
+      const sizes = new Uint32Array(sampleCount);
+      if (uniformSize > 0) {
+        sizes.fill(uniformSize);
+      } else {
+        const avail = Math.min(sampleCount, Math.floor((szEnd - szStart - 12) / 4));
+        for (let i = 0; i < avail; i++) {
+          sizes[i] = dv.getUint32(szStart + 12 + i * 4, false);
+        }
+      }
+
+      // Parse stts (decoding durations)
+      const [tsStart, tsEnd] = sttsRange;
+      const tsCount = dv.getUint32(tsStart + 4, false);
+      const dts = new Float64Array(sampleCount);
+      const durs = new Uint32Array(sampleCount);
+      let sIdx = 0;
+      let curDts = 0;
+      for (let i = 0; i < tsCount && tsStart + 8 + (i + 1) * 8 <= tsEnd && sIdx < sampleCount; i++) {
+        const cnt = dv.getUint32(tsStart + 8 + i * 8, false);
+        const delta = dv.getUint32(tsStart + 12 + i * 8, false);
+        for (let k = 0; k < cnt && sIdx < sampleCount; k++) {
+          dts[sIdx] = curDts;
+          durs[sIdx] = delta;
+          curDts += delta;
+          sIdx++;
+        }
+      }
+
+      // Parse ctts (composition time offsets)
+      const pts = new Float64Array(dts);
+      if (cttsRange) {
+        const [ctStart, ctEnd] = cttsRange;
+        const ctVer = u8[ctStart];
+        const ctCount = dv.getUint32(ctStart + 4, false);
+        let ci = 0;
+        for (let i = 0; i < ctCount && ctStart + 8 + (i + 1) * 8 <= ctEnd && ci < sampleCount; i++) {
+          const cnt = dv.getUint32(ctStart + 8 + i * 8, false);
+          const off =
+            ctVer === 1
+              ? dv.getInt32(ctStart + 12 + i * 8, false)
+              : dv.getUint32(ctStart + 12 + i * 8, false);
+          for (let k = 0; k < cnt && ci < sampleCount; k++) {
+            pts[ci] = Math.max(0, dts[ci] + off);
+            ci++;
+          }
+        }
+      }
+
+      // Parse chunk offsets (stco / co64)
+      const chunkOffsets = [];
+      if (co64Range) {
+        const [coStart, coEnd] = co64Range;
+        const coCount = dv.getUint32(coStart + 4, false);
+        for (let i = 0; i < coCount && coStart + 8 + (i + 1) * 8 <= coEnd; i++) {
+          const hi = dv.getUint32(coStart + 8 + i * 8, false);
+          const lo = dv.getUint32(coStart + 12 + i * 8, false);
+          chunkOffsets.push(hi * 4294967296 + lo);
+        }
+      } else {
+        const [coStart, coEnd] = stcoRange;
+        const coCount = dv.getUint32(coStart + 4, false);
+        for (let i = 0; i < coCount && coStart + 8 + (i + 1) * 4 <= coEnd; i++) {
+          chunkOffsets.push(dv.getUint32(coStart + 8 + i * 4, false));
+        }
+      }
+
+      // Parse stsc (sample-to-chunk)
+      const [scStart, scEnd] = stscRange;
+      const scCount = dv.getUint32(scStart + 4, false);
+      const stscEntries = [];
+      for (let i = 0; i < scCount && scStart + 8 + (i + 1) * 12 <= scEnd; i++) {
+        stscEntries.push({
+          firstChunk: dv.getUint32(scStart + 8 + i * 12, false),
+          samplesPerChunk: dv.getUint32(scStart + 12 + i * 12, false),
+        });
+      }
+
+      // Parse stss (sync samples / keyframes)
+      const syncSet = stssRange ? new Set() : null;
+      if (stssRange) {
+        const [ssStart, ssEnd] = stssRange;
+        const ssCount = dv.getUint32(ssStart + 4, false);
+        for (let i = 0; i < ssCount && ssStart + 8 + (i + 1) * 4 <= ssEnd; i++) {
+          syncSet.add(dv.getUint32(ssStart + 8 + i * 4, false) - 1);
+        }
+      }
+
+      // Build flat sample list
+      const samples = new Array(sampleCount);
+      let sampleCursor = 0;
+      for (let eIdx = 0; eIdx < stscEntries.length && sampleCursor < sampleCount; eIdx++) {
+        const entry = stscEntries[eIdx];
+        const nextFirst =
+          eIdx + 1 < stscEntries.length ? stscEntries[eIdx + 1].firstChunk : chunkOffsets.length + 1;
+        for (let chunkNum = entry.firstChunk; chunkNum < nextFirst && sampleCursor < sampleCount; chunkNum++) {
+          const baseOff = chunkOffsets[chunkNum - 1];
+          if (baseOff === undefined) break;
+          let curOff = baseOff;
+          for (let k = 0; k < entry.samplesPerChunk && sampleCursor < sampleCount; k++) {
+            const sz = sizes[sampleCursor];
+            const ptsSec = pts[sampleCursor] / mdhdTimescale;
+            const durSec = (durs[sampleCursor] || 1) / mdhdTimescale;
+            samples[sampleCursor] = {
+              offset: curOff,
+              size: sz,
+              ptsSec,
+              ptsUs: Math.round(ptsSec * 1000000),
+              durationUs: Math.max(1000, Math.round(durSec * 1000000)),
+              isKey: syncSet ? syncSet.has(sampleCursor) : true,
+            };
+            curOff += sz;
+            sampleCursor++;
+          }
+        }
+      }
+      if (sampleCursor === 0) return;
+      if (sampleCursor < sampleCount) samples.length = sampleCursor;
+
+      const durationSec =
+        mdhdDuration > 0
+          ? mdhdDuration / mdhdTimescale
+          : Math.max(0.1, curDts / mdhdTimescale);
+      const displayWidth = rotation === 90 || rotation === 270 ? codedHeight : codedWidth;
+      const displayHeight = rotation === 90 || rotation === 270 ? codedWidth : codedHeight;
+
+      bestTrack = {
+        codedWidth,
+        codedHeight,
+        displayWidth,
+        displayHeight,
+        rotation,
+        timescale: mdhdTimescale,
+        durationSec: Math.round(durationSec * 1000) / 1000,
+        fps: durationSec > 0 ? samples.length / durationSec : 30,
+        fourcc,
+        codec,
+        description,
+        samples,
+      };
+    });
+
+    return bestTrack;
+  }
+
+  function drawRotatedFrameContain(ctx, frame, rotation, dstW, dstH) {
+    const srcW = frame.displayWidth || frame.codedWidth || dstW;
+    const srcH = frame.displayHeight || frame.codedHeight || dstH;
+    const swapped = rotation === 90 || rotation === 270;
+    const effW = swapped ? srcH : srcW;
+    const effH = swapped ? srcW : srcH;
+    const scale = Math.min(dstW / effW, dstH / effH);
+    const dw = Math.round(srcW * scale);
+    const dh = Math.round(srcH * scale);
+
+    ctx.save();
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.translate(dstW / 2, dstH / 2);
+    if (rotation) {
+      ctx.rotate((rotation * Math.PI) / 180);
+    }
+    ctx.drawImage(frame, -dw / 2, -dh / 2, dw, dh);
+    ctx.restore();
+  }
+
+  async function decodeSamplesWithWebCodecs(u8, track, sampleIndicesToFeed, onDecodedFrame) {
+    if (
+      typeof window.VideoDecoder !== 'function' ||
+      typeof window.EncodedVideoChunk !== 'function' ||
+      !track.codec ||
+      !track.description
+    ) {
+      throw new Error('WebCodecs VideoDecoder 不可用');
+    }
+
+    const cfg = {
+      codec: track.codec,
+      codedWidth: track.codedWidth,
+      codedHeight: track.codedHeight,
+      description: track.description,
+    };
+    const support = await VideoDecoder.isConfigSupported(cfg);
+    if (!support || !support.supported) {
+      throw new Error(`VideoDecoder 不支援編碼 ${track.codec}`);
+    }
+
+    let decErr = null;
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        try {
+          onDecodedFrame(frame);
+        } finally {
+          try {
+            frame.close();
+          } catch {
+            /* ignore */
+          }
+        }
+      },
+      error: (err) => {
+        decErr = err;
+      },
+    });
+
+    try {
+      decoder.configure(cfg);
+      for (const idx of sampleIndicesToFeed) {
+        if (decErr) break;
+        const s = track.samples[idx];
+        if (!s || s.offset + s.size > u8.length) continue;
+        // Backpressure to avoid overwhelming mobile memory
+        while (decoder.decodeQueueSize > 12 && !decErr) {
+          await new Promise((r) => setTimeout(r, 8));
+        }
+        if (decErr) break;
+        const chunk = new EncodedVideoChunk({
+          type: s.isKey ? 'key' : 'delta',
+          timestamp: s.ptsUs,
+          duration: s.durationUs,
+          data: u8.subarray(s.offset, s.offset + s.size),
+        });
+        decoder.decode(chunk);
+      }
+      await decoder.flush();
+      if (decErr) throw decErr;
+    } finally {
+      try {
+        if (decoder.state !== 'closed') decoder.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function collectSampleIndicesForTimes(samples, targetTimesSec) {
+    const keyIndices = [];
+    for (let i = 0; i < samples.length; i++) {
+      if (samples[i].isKey) keyIndices.push(i);
+    }
+    if (keyIndices.length === 0) keyIndices.push(0);
+
+    const ranges = [];
+    const targetSamplePtsUs = [];
+    for (const tSec of targetTimesSec) {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < samples.length; i++) {
+        const d = Math.abs(samples[i].ptsSec - tSec);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      let keyIdx = 0;
+      for (let k = keyIndices.length - 1; k >= 0; k--) {
+        if (keyIndices[k] <= bestIdx) {
+          keyIdx = keyIndices[k];
+          break;
+        }
+      }
+      targetSamplePtsUs.push(samples[bestIdx].ptsUs);
+      ranges.push([keyIdx, bestIdx]);
+    }
+
+    // Merge overlapping GOP ranges so each sample is decoded at most once
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const r of ranges) {
+      if (merged.length > 0 && r[0] <= merged[merged.length - 1][1] + 1) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], r[1]);
+      } else {
+        merged.push([r[0], r[1]]);
+      }
+    }
+    const indices = [];
+    for (const [a, b] of merged) {
+      for (let i = a; i <= b; i++) indices.push(i);
+    }
+    return { indices, targetSamplePtsUs };
+  }
+
+  function collectSampleIndicesForRange(samples, startSec, endSec) {
+    let firstIdx = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if (samples[i].ptsSec >= startSec - 0.02) {
+        firstIdx = i;
+        break;
+      }
+    }
+    let keyIdx = 0;
+    for (let i = firstIdx; i >= 0; i--) {
+      if (samples[i].isKey) {
+        keyIdx = i;
+        break;
+      }
+    }
+    let lastIdx = samples.length - 1;
+    for (let i = firstIdx; i < samples.length; i++) {
+      if (samples[i].ptsSec > endSec + 0.05) {
+        lastIdx = Math.min(samples.length - 1, i + 4);
+        break;
+      }
+    }
+    const indices = [];
+    for (let i = keyIdx; i <= lastIdx; i++) indices.push(i);
+    return indices;
+  }
+
   function createHiddenVideoEl(muted = true) {
     const v = document.createElement('video');
     v.muted = Boolean(muted);
@@ -1433,6 +1897,8 @@
 
     const triggerInitialLoad = () => {
       if (!IS_MOBILE) return;
+
+    if (el.playerVideo) el.playerVideo.controls = true;
       kickstart();
       delayedKickTimer = setTimeout(() => {
         if (!settled && v.readyState < 2) kickstart();
@@ -1470,8 +1936,9 @@
     });
   }
 
-  async function tryProbeOnce(loadOpts, timeoutMs, decodeMsg, timeoutMsg) {
-    const v = createHiddenVideoEl(true);
+  async function tryProbeOnce(loadOpts, timeoutMs, decodeMsg, timeoutMsg, usePool = false) {
+    const usingPool = Boolean(usePool && IS_IOS && iosUnlockedVideoEl);
+    const v = usingPool ? iosUnlockedVideoEl : createHiddenVideoEl(true);
     const { promise, triggerInitialLoad } = createVideoReadyWaiter(
       v,
       timeoutMs,
@@ -1482,9 +1949,19 @@
     triggerInitialLoad();
     try {
       await promise;
-      return v;
+      return { videoEl: v, isPooled: usingPool };
     } catch (err) {
-      destroyHiddenVideoEl(v);
+      if (usingPool) {
+        try {
+          v.pause();
+          v.replaceChildren();
+          v.removeAttribute('src');
+        } catch {
+          /* ignore */
+        }
+      } else {
+        destroyHiddenVideoEl(v);
+      }
       throw err;
     }
   }
@@ -1502,15 +1979,16 @@
     let lastErr = null;
     let sawNotAllowed = false;
 
-    // Stage 1: Direct blob URL (fast path for desktop, Android, and faststart MP4)
+    // Stage 1: Direct blob URL (on iOS try pre-unlocked video element first)
     try {
-      const v = await tryProbeOnce(
+      const res = await tryProbeOnce(
         { url: initialUrl, useSourceTag: false },
-        IS_MOBILE ? 6000 : PROBE_TIMEOUT_MS,
+        IS_IOS ? 3000 : IS_MOBILE ? 5000 : PROBE_TIMEOUT_MS,
         decodeMsg,
-        timeoutMsg
+        timeoutMsg,
+        IS_IOS
       );
-      return { videoEl: v, objectUrl: initialUrl };
+      return { videoEl: res.videoEl, isPooled: res.isPooled, objectUrl: initialUrl };
     } catch (err) {
       lastErr = err;
       if (err?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
@@ -1522,10 +2000,12 @@
     let fastQtUrl = null;
     let codecTag = '';
     let faststarted = false;
+    let fileBytes = null;
     if (IS_MOBILE && file.size > 0 && file.size <= 150 * 1024 * 1024) {
       try {
         const arrBuf = await file.arrayBuffer();
         const u8 = new Uint8Array(arrBuf);
+        fileBytes = u8;
         const fsInfo = inspectAndFaststartMp4Mov(u8);
         codecTag = fsInfo.codec || '';
         faststarted = fsInfo.relocated;
@@ -1534,60 +2014,85 @@
         const mp4Blob = new Blob(blobParts, { type: 'video/mp4' });
         fastMp4Url = URL.createObjectURL(mp4Blob);
 
-        // Stage 2a: faststart video/mp4 via <source>
-        try {
-          const v2 = await tryProbeOnce(
-            { url: fastMp4Url, mime: 'video/mp4', useSourceTag: true },
-            8000,
-            decodeMsg,
-            timeoutMsg
-          );
-          URL.revokeObjectURL(initialUrl);
-          return { videoEl: v2, objectUrl: fastMp4Url };
-        } catch (err2) {
-          lastErr = err2;
-          if (err2?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
-          stageLogs.push(fmtDiag('S2', err2));
-        }
-
-        // Stage 2b: faststart video/mp4 direct video.src
-        try {
-          const v2b = await tryProbeOnce(
-            { url: fastMp4Url, useSourceTag: false },
-            6000,
-            decodeMsg,
-            timeoutMsg
-          );
-          URL.revokeObjectURL(initialUrl);
-          return { videoEl: v2b, objectUrl: fastMp4Url };
-        } catch (err2b) {
-          lastErr = err2b;
-          if (err2b?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
-          stageLogs.push(fmtDiag('S3', err2b));
-        }
-
-        // Stage 3: faststart video/quicktime direct video.src (if source is QuickTime MOV)
-        if (/\.mov$/i.test(filename) || file.type === 'video/quicktime') {
-          const qtBlob = new Blob(blobParts, { type: 'video/quicktime' });
-          fastQtUrl = URL.createObjectURL(qtBlob);
+        // If iOS already blocked <video> autoplay with NotAllowedError, jump straight to WebCodecs demuxer (fast!)
+        if (!(IS_IOS && sawNotAllowed)) {
+          // Stage 2a: faststart video/mp4 via <source>
           try {
-            const v3 = await tryProbeOnce(
-              { url: fastQtUrl, useSourceTag: false },
-              6000,
+            const res2 = await tryProbeOnce(
+              { url: fastMp4Url, mime: 'video/mp4', useSourceTag: true },
+              4500,
               decodeMsg,
-              timeoutMsg
+              timeoutMsg,
+              IS_IOS
             );
             URL.revokeObjectURL(initialUrl);
-            URL.revokeObjectURL(fastMp4Url);
-            return { videoEl: v3, objectUrl: fastQtUrl };
-          } catch (err3) {
-            lastErr = err3;
-            if (err3?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
-            stageLogs.push(fmtDiag('S4', err3));
+            return { videoEl: res2.videoEl, isPooled: res2.isPooled, objectUrl: fastMp4Url };
+          } catch (err2) {
+            lastErr = err2;
+            if (err2?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+            stageLogs.push(fmtDiag('S2', err2));
+          }
+
+          // Stage 2b: faststart video/mp4 direct video.src
+          if (!(IS_IOS && sawNotAllowed)) {
+            try {
+              const res2b = await tryProbeOnce(
+                { url: fastMp4Url, useSourceTag: false },
+                4000,
+                decodeMsg,
+                timeoutMsg,
+                false
+              );
+              URL.revokeObjectURL(initialUrl);
+              return { videoEl: res2b.videoEl, isPooled: res2b.isPooled, objectUrl: fastMp4Url };
+            } catch (err2b) {
+              lastErr = err2b;
+              if (err2b?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+              stageLogs.push(fmtDiag('S3', err2b));
+            }
+          }
+
+          // Stage 3: faststart video/quicktime direct video.src (if source is QuickTime MOV)
+          if (!(IS_IOS && sawNotAllowed) && (/\.mov$/i.test(filename) || file.type === 'video/quicktime')) {
+            const qtBlob = new Blob(blobParts, { type: 'video/quicktime' });
+            fastQtUrl = URL.createObjectURL(qtBlob);
+            try {
+              const res3 = await tryProbeOnce(
+                { url: fastQtUrl, useSourceTag: false },
+                4000,
+                decodeMsg,
+                timeoutMsg,
+                IS_IOS
+              );
+              URL.revokeObjectURL(initialUrl);
+              URL.revokeObjectURL(fastMp4Url);
+              return { videoEl: res3.videoEl, isPooled: res3.isPooled, objectUrl: fastQtUrl };
+            } catch (err3) {
+              lastErr = err3;
+              if (err3?.mediaDiag?.pe === 'NotAllowedError') sawNotAllowed = true;
+              stageLogs.push(fmtDiag('S4', err3));
+            }
           }
         }
       } catch (readErr) {
         stageLogs.push(`read:${readErr?.name || 'err'}`);
+      }
+    }
+
+    // Stage 4 (WebCodecs / Pure-JS MP4 demuxer fallback): bypasses iOS <video> NotAllowedError & Low Power Mode!
+    if (fileBytes) {
+      const wcTrack = parseMp4VideoTrackForWebCodecs(fileBytes);
+      if (wcTrack && wcTrack.durationSec > 0 && wcTrack.displayWidth > 0 && wcTrack.displayHeight > 0) {
+        const bestUrl = fastMp4Url || fastQtUrl || initialUrl;
+        if (fastMp4Url && bestUrl !== fastMp4Url) URL.revokeObjectURL(fastMp4Url);
+        if (fastQtUrl && bestUrl !== fastQtUrl) URL.revokeObjectURL(fastQtUrl);
+        if (bestUrl !== initialUrl) URL.revokeObjectURL(initialUrl);
+        return {
+          videoEl: null,
+          isPooled: false,
+          objectUrl: bestUrl,
+          webCodecsDemux: { u8: fileBytes, track: wcTrack },
+        };
       }
     }
 
@@ -1743,15 +2248,29 @@
   async function analyzeLocalVideoFile(file, targetSeconds, strategy) {
     let objectUrl = URL.createObjectURL(file);
     let probeEl = null;
+    let isPooledProbe = false;
 
     try {
       const probed = await probeVideoFile(file, objectUrl);
       probeEl = probed.videoEl;
+      isPooledProbe = Boolean(probed.isPooled);
       objectUrl = probed.objectUrl;
-      const duration = Math.round(probeEl.duration * 1000) / 1000;
-      const width = probeEl.videoWidth;
-      const height = probeEl.videoHeight;
-      const { fpsInfo, clipMeta } = await detectOriginalFpsAndMeta(file, probeEl, duration);
+      const wcDemux = probed.webCodecsDemux || null;
+
+      const duration = wcDemux
+        ? wcDemux.track.durationSec
+        : Math.round(probeEl.duration * 1000) / 1000;
+      const width = wcDemux ? wcDemux.track.displayWidth : probeEl.videoWidth;
+      const height = wcDemux ? wcDemux.track.displayHeight : probeEl.videoHeight;
+      const { fpsInfo: rawFpsInfo, clipMeta } = await detectOriginalFpsAndMeta(
+        file,
+        probeEl,
+        duration
+      );
+      const fpsInfo =
+        rawFpsInfo?.source === 'default' && wcDemux?.track?.fps > 0
+          ? { ...normalizeFpsInfo(wcDemux.track.fps), source: 'demux' }
+          : rawFpsInfo;
       const isSlowMo = fpsInfo.fps >= 100;
       const defaultSpeed = isSlowMo ? 0.25 : 1;
 
@@ -1782,31 +2301,113 @@
       stripCanvas.height = tileH;
       const stripCtx = stripCanvas.getContext('2d');
 
+      const posterW = IS_MOBILE ? 240 : 320;
+      const posterH = Math.max(60, Math.round((posterW * height) / width) & ~1);
+      const posterCanvas = document.createElement('canvas');
+      posterCanvas.width = posterW;
+      posterCanvas.height = posterH;
+      const pCtx = posterCanvas.getContext('2d');
+      let posterCaptured = false;
+
       const rawFrames = [];
       let prevLuma = null;
       const tileStep = bucketCount / tileCount;
       let nextTileIdx = 0;
 
-      for (let i = 0; i < times.length; i++) {
-        await seekVideo(probeEl, times[i]);
-        aCtx.drawImage(probeEl, 0, 0, aw, ah);
-        const imgData = aCtx.getImageData(0, 0, aw, ah);
-        const metrics = computeFrameMetrics(imgData, aw, ah, prevLuma);
-        prevLuma = metrics.luma;
-        rawFrames.push(metrics);
+      if (wcDemux) {
+        const { u8, track } = wcDemux;
+        const { indices, targetSamplePtsUs } = collectSampleIndicesForTimes(track.samples, times);
+        const bucketCaptured = new Array(times.length).fill(false);
+        const midBucketIdx = Math.floor(times.length / 2);
+        const tileCanvas = document.createElement('canvas');
+        tileCanvas.width = tileW;
+        tileCanvas.height = tileH;
+        const tCtx = tileCanvas.getContext('2d');
+        let hasTileFrame = false;
 
-        const targetBucketForTile = Math.min(
-          times.length - 1,
-          Math.floor((nextTileIdx + 0.5) * tileStep)
-        );
-        if (nextTileIdx < tileCount && i >= targetBucketForTile) {
+        try {
+          await decodeSamplesWithWebCodecs(u8, track, indices, (frame) => {
+            const fTs = frame.timestamp;
+            for (let bi = 0; bi < times.length; bi++) {
+              if (bucketCaptured[bi]) continue;
+              if (Math.abs(fTs - targetSamplePtsUs[bi]) <= 45000) {
+                bucketCaptured[bi] = true;
+                drawRotatedFrameContain(aCtx, frame, track.rotation, aw, ah);
+                const imgData = aCtx.getImageData(0, 0, aw, ah);
+                const metrics = computeFrameMetrics(imgData, aw, ah, prevLuma);
+                prevLuma = metrics.luma;
+                rawFrames[bi] = metrics;
+
+                const targetBucketForTile = Math.min(
+                  times.length - 1,
+                  Math.floor((nextTileIdx + 0.5) * tileStep)
+                );
+                if (nextTileIdx < tileCount && bi >= targetBucketForTile) {
+                  drawRotatedFrameContain(tCtx, frame, track.rotation, tileW, tileH);
+                  hasTileFrame = true;
+                  stripCtx.drawImage(tileCanvas, nextTileIdx * tileW, 0);
+                  nextTileIdx++;
+                }
+                if (!posterCaptured && bi >= midBucketIdx) {
+                  drawRotatedFrameContain(pCtx, frame, track.rotation, posterW, posterH);
+                  posterCaptured = true;
+                }
+              }
+            }
+          });
+        } catch (wcErr) {
+          console.warn('[WebCodecs analyze fallback]', wcErr);
+        }
+
+        if (hasTileFrame) {
+          while (nextTileIdx < tileCount) {
+            stripCtx.drawImage(tileCanvas, nextTileIdx * tileW, 0);
+            nextTileIdx++;
+          }
+        }
+
+        // Fill any missing buckets neutrally so analysis always completes cleanly
+        let lastValid = null;
+        for (let bi = 0; bi < times.length; bi++) {
+          if (rawFrames[bi]) {
+            lastValid = rawFrames[bi];
+          } else {
+            rawFrames[bi] = lastValid || {
+              luma: null,
+              yavg: 120,
+              motionRaw: 0,
+              sharpnessRaw: 10,
+              contrastRaw: 20,
+              satRaw: 0.2,
+            };
+          }
+        }
+        if (!posterCaptured) {
+          pCtx.fillStyle = '#151820';
+          pCtx.fillRect(0, 0, posterW, posterH);
+        }
+      } else {
+        for (let i = 0; i < times.length; i++) {
+          await seekVideo(probeEl, times[i]);
+          aCtx.drawImage(probeEl, 0, 0, aw, ah);
+          const imgData = aCtx.getImageData(0, 0, aw, ah);
+          const metrics = computeFrameMetrics(imgData, aw, ah, prevLuma);
+          prevLuma = metrics.luma;
+          rawFrames.push(metrics);
+
+          const targetBucketForTile = Math.min(
+            times.length - 1,
+            Math.floor((nextTileIdx + 0.5) * tileStep)
+          );
+          if (nextTileIdx < tileCount && i >= targetBucketForTile) {
+            stripCtx.drawImage(probeEl, nextTileIdx * tileW, 0, tileW, tileH);
+            nextTileIdx++;
+          }
+        }
+        while (nextTileIdx < tileCount) {
           stripCtx.drawImage(probeEl, nextTileIdx * tileW, 0, tileW, tileH);
           nextTileIdx++;
         }
-      }
-      while (nextTileIdx < tileCount) {
-        stripCtx.drawImage(probeEl, nextTileIdx * tileW, 0, tileW, tileH);
-        nextTileIdx++;
       }
 
       if (rawFrames.length > 1) {
@@ -1859,14 +2460,10 @@
 
       const selection = selectHighlight(signals, targetSeconds, strategy, defaultSpeed);
 
-      const posterW = IS_MOBILE ? 240 : 320;
-      const posterH = Math.max(60, Math.round((posterW * height) / width) & ~1);
-      const posterCanvas = document.createElement('canvas');
-      posterCanvas.width = posterW;
-      posterCanvas.height = posterH;
-      const pCtx = posterCanvas.getContext('2d');
-      await seekVideo(probeEl, (selection.start + selection.end) / 2);
-      pCtx.drawImage(probeEl, 0, 0, posterW, posterH);
+      if (!wcDemux && probeEl) {
+        await seekVideo(probeEl, (selection.start + selection.end) / 2);
+        pCtx.drawImage(probeEl, 0, 0, posterW, posterH);
+      }
       const posterUrl = posterCanvas.toDataURL('image/jpeg', 0.84);
 
       return {
@@ -1893,13 +2490,24 @@
         muteAudio: state.defaultMuteAudio,
         filmstripUrl,
         posterUrl,
+        useWebCodecsDecode: Boolean(wcDemux),
         exportResult: null,
       };
     } catch (err) {
       URL.revokeObjectURL(objectUrl);
       throw err;
     } finally {
-      destroyHiddenVideoEl(probeEl);
+      if (isPooledProbe && probeEl) {
+        try {
+          probeEl.pause();
+          probeEl.replaceChildren();
+          probeEl.removeAttribute('src');
+        } catch {
+          /* ignore */
+        }
+      } else {
+        destroyHiddenVideoEl(probeEl);
+      }
     }
   }
 
@@ -2781,22 +3389,6 @@
 
     try {
       videoEncoder.configure(encCfg);
-      const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
-        recVideo,
-        PROBE_TIMEOUT_MS,
-        '無法載入影片進行編碼',
-        '載入影片串流逾時'
-      );
-      attachAndLoadVideo(recVideo, {
-        url: video.objectUrl,
-        mime: inferVideoMime(video.file),
-        useSourceTag: IS_IOS,
-      });
-      triggerInitialLoad();
-      await readyPromise;
-
-      await seekVideo(recVideo, start, 6000);
-
       // Adaptive slow-down keeps decode <= ~16fps wall-clock (handles 30/60/120/240fps without drops)
       const minDecodeRate = IS_IOS ? (sourceFps <= 35 ? 0.5 : 0.25) : 0.0625;
       const decodeRate = opts.forceSlowDecodeRate
@@ -2805,7 +3397,6 @@
             minDecodeRate,
             Math.min(sourceDuration <= 6 ? 0.5 : 0.7, Math.round((16 / sourceFps) * 160) / 160)
           );
-      recVideo.playbackRate = decodeRate;
 
       const keyInterval = Math.max(15, Math.round(targetFps));
       // When sourceFps * speed > capped output FPS (e.g. 240fps played at 1x -> 60fps), subsample evenly
@@ -2820,7 +3411,7 @@
       let lastPct = -1;
       let lastProgressTs = 0;
 
-      const encodeCurrentFrame = (mediaTime) => {
+      const encodeSourceFrame = (source, mediaTime, rotation = 0) => {
         if (encErr) return;
         if (firstMediaTime === null) firstMediaTime = mediaTime;
         const relSrcSec = Math.max(0, mediaTime - firstMediaTime);
@@ -2835,13 +3426,21 @@
           else if (relOutSec > outputDuration - 0.25)
             alpha = Math.max(0, (outputDuration - relOutSec) / 0.25);
           ctx.globalAlpha = alpha;
-          ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
+          if (rotation !== null) {
+            drawRotatedFrameContain(ctx, source, rotation, dims.width, dims.height);
+          } else {
+            ctx.drawImage(source, 0, 0, dims.width, dims.height);
+          }
           if (opts.subtitle) {
             drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
           }
           ctx.globalAlpha = 1.0;
         } else {
-          ctx.drawImage(recVideo, 0, 0, dims.width, dims.height);
+          if (rotation !== null) {
+            drawRotatedFrameContain(ctx, source, rotation, dims.width, dims.height);
+          } else {
+            ctx.drawImage(source, 0, 0, dims.width, dims.height);
+          }
           if (opts.subtitle) {
             drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
           }
@@ -2863,72 +3462,118 @@
         }
       };
 
-      await new Promise((resolve, reject) => {
-        let done = false;
-        let rvfcId = null;
-        let rafId = null;
-        let safetyTimer = null;
+      const encodeCurrentFrame = (mediaTime) => encodeSourceFrame(recVideo, mediaTime, null);
 
-        const finish = () => {
-          if (done) return;
-          done = true;
-          if (rvfcId !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
-            recVideo.cancelVideoFrameCallback(rvfcId);
-          }
-          if (rafId !== null) cancelAnimationFrame(rafId);
-          if (safetyTimer !== null) clearTimeout(safetyTimer);
-          recVideo.pause();
-          resolve();
-        };
+      let htmlDecodeFailed = Boolean(video.useWebCodecsDecode);
+      if (!htmlDecodeFailed) {
+        try {
+          const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
+            recVideo,
+            IS_MOBILE ? 5000 : PROBE_TIMEOUT_MS,
+            '無法載入影片進行編碼',
+            '載入影片串流逾時'
+          );
+          attachAndLoadVideo(recVideo, {
+            url: video.objectUrl,
+            mime: inferVideoMime(video.file),
+            useSourceTag: IS_IOS,
+          });
+          triggerInitialLoad();
+          await readyPromise;
+        await seekVideo(recVideo, start, 6000);
+        recVideo.playbackRate = decodeRate;
 
-        const step = (_now, metadata) => {
-          if (done) return;
-          if (encErr) {
-            finish();
-            return;
-          }
-          const mt =
-            metadata && typeof metadata.mediaTime === 'number'
-              ? metadata.mediaTime
-              : recVideo.currentTime;
+        await new Promise((resolve, reject) => {
+          let done = false;
+          let rvfcId = null;
+          let rafId = null;
+          let safetyTimer = null;
 
-          if (mt >= start - 0.02 && (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec)) {
-            if (mt <= end + 0.008) {
-              encodeCurrentFrame(mt);
+          const finish = () => {
+            if (done) return;
+            done = true;
+            if (rvfcId !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
+              recVideo.cancelVideoFrameCallback(rvfcId);
             }
-          }
+            if (rafId !== null) cancelAnimationFrame(rafId);
+            if (safetyTimer !== null) clearTimeout(safetyTimer);
+            recVideo.pause();
+            resolve();
+          };
 
-          if (mt >= end - 0.004 || recVideo.ended) {
-            finish();
-            return;
-          }
+          const step = (_now, metadata) => {
+            if (done) return;
+            if (encErr) {
+              finish();
+              return;
+            }
+            const mt =
+              metadata && typeof metadata.mediaTime === 'number'
+                ? metadata.mediaTime
+                : recVideo.currentTime;
 
-          if (typeof recVideo.requestVideoFrameCallback === 'function') {
-            rvfcId = recVideo.requestVideoFrameCallback(step);
-          } else {
-            rafId = requestAnimationFrame(() => step(performance.now(), null));
-          }
-        };
+            if (mt >= start - 0.02 && (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec)) {
+              if (mt <= end + 0.008) {
+                encodeCurrentFrame(mt);
+              }
+            }
 
-        recVideo.addEventListener('ended', finish, { once: true });
-        const maxWallMs = Math.ceil((sourceDuration / decodeRate + 5.0) * 1000);
-        safetyTimer = setTimeout(finish, maxWallMs);
+            if (mt >= end - 0.004 || recVideo.ended) {
+              finish();
+              return;
+            }
 
-        recVideo
-          .play()
-          .then(() => {
             if (typeof recVideo.requestVideoFrameCallback === 'function') {
               rvfcId = recVideo.requestVideoFrameCallback(step);
             } else {
               rafId = requestAnimationFrame(() => step(performance.now(), null));
             }
-          })
-          .catch((err) => {
-            done = true;
-            clearTimeout(safetyTimer);
-            reject(err);
-          });
-      });
+          };
+
+          recVideo.addEventListener('ended', finish, { once: true });
+          const maxWallMs = Math.ceil((sourceDuration / decodeRate + 5.0) * 1000);
+          safetyTimer = setTimeout(finish, maxWallMs);
+
+          recVideo
+            .play()
+            .then(() => {
+              if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                rvfcId = recVideo.requestVideoFrameCallback(step);
+              } else {
+                rafId = requestAnimationFrame(() => step(performance.now(), null));
+              }
+            })
+            .catch((err) => {
+              done = true;
+              clearTimeout(safetyTimer);
+              reject(err);
+            });
+        });
+      } catch (htmlErr) {
+        if (frameCount < 2) {
+          htmlDecodeFailed = true;
+          console.warn('[WebCodecs export HTML5 decode failed, trying VideoDecoder]', htmlErr);
+        } else {
+          throw htmlErr;
+        }
+      }
+      }
+
+      if (htmlDecodeFailed || frameCount < 2) {
+        const arrBuf = await video.file.arrayBuffer();
+        const u8 = new Uint8Array(arrBuf);
+        const wcTrack = parseMp4VideoTrackForWebCodecs(u8);
+        if (!wcTrack) throw new Error('無法以 WebCodecs 解碼影片');
+        const rangeIndices = collectSampleIndicesForRange(wcTrack.samples, start, end);
+        await decodeSamplesWithWebCodecs(u8, wcTrack, rangeIndices, (frame) => {
+          const mt = frame.timestamp / 1000000;
+          if (mt >= start - 0.02 && mt <= end + 0.008) {
+            if (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec) {
+              encodeSourceFrame(frame, mt, wcTrack.rotation);
+            }
+          }
+        });
+      }
 
       await videoEncoder.flush();
       if (encErr) throw encErr;
@@ -3540,27 +4185,11 @@
         let clipLastOutSec = 0;
 
         try {
-          const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
-            recVideo,
-            PROBE_TIMEOUT_MS,
-            `無法載入影片「${video.name}」進行合併`,
-            `載入影片「${video.name}」逾時`
-          );
-          attachAndLoadVideo(recVideo, {
-            url: video.objectUrl,
-            mime: inferVideoMime(video.file),
-            useSourceTag: IS_IOS,
-          });
-          triggerInitialLoad();
-          await readyPromise;
-          await seekVideo(recVideo, start, 6000);
-
           const minDecodeRate = IS_IOS ? (sourceFps <= 35 ? 0.5 : 0.25) : 0.0625;
           const decodeRate = Math.max(
             minDecodeRate,
             Math.min(sourceDuration <= 6 ? 0.5 : 0.7, Math.round((16 / sourceFps) * 160) / 160)
           );
-          recVideo.playbackRate = decodeRate;
 
           const effectiveSrcFpsNeeded = targetFps / safeSpeed;
           const minSourceGapSec =
@@ -3569,7 +4198,7 @@
               : Math.min(0.002, (1 / sourceFps) * 0.45);
           let lastProgressTs = 0;
 
-          const encodeFrame = (mediaTime) => {
+          const encodeSourceFrame = (source, mediaTime, rotation = null) => {
             if (encErr) return;
             if (firstMediaTime === null) firstMediaTime = mediaTime;
             const relSrcSec = Math.max(0, mediaTime - firstMediaTime);
@@ -3589,13 +4218,21 @@
               else if (relOutSec > outputDuration - 0.25)
                 alpha = Math.max(0, (outputDuration - relOutSec) / 0.25);
               ctx.globalAlpha = alpha;
-              drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+              if (rotation !== null) {
+                drawRotatedFrameContain(ctx, source, rotation, dims.width, dims.height);
+              } else {
+                drawVideoFrameContain(ctx, source, dims.width, dims.height);
+              }
               if (opts.subtitle) {
                 drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
               }
               ctx.globalAlpha = 1.0;
             } else {
-              drawVideoFrameContain(ctx, recVideo, dims.width, dims.height);
+              if (rotation !== null) {
+                drawRotatedFrameContain(ctx, source, rotation, dims.width, dims.height);
+              } else {
+                drawVideoFrameContain(ctx, source, dims.width, dims.height);
+              }
               if (opts.subtitle) {
                 drawSubtitleOverlay(ctx, dims.width, dims.height, video, opts.subtitle);
               }
@@ -3623,72 +4260,118 @@
             }
           };
 
-          await new Promise((resolve, reject) => {
-            let done = false;
-            let rvfcId = null;
-            let rafId = null;
-            let safetyTimer = null;
+          const encodeFrame = (mediaTime) => encodeSourceFrame(recVideo, mediaTime, null);
 
-            const finish = () => {
-              if (done) return;
-              done = true;
-              if (rvfcId !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
-                recVideo.cancelVideoFrameCallback(rvfcId);
-              }
-              if (rafId !== null) cancelAnimationFrame(rafId);
-              if (safetyTimer !== null) clearTimeout(safetyTimer);
-              recVideo.pause();
-              resolve();
-            };
+          let htmlClipFailed = Boolean(video.useWebCodecsDecode);
+          if (!htmlClipFailed) {
+            try {
+              const { promise: readyPromise, triggerInitialLoad } = createVideoReadyWaiter(
+                recVideo,
+                IS_MOBILE ? 5000 : PROBE_TIMEOUT_MS,
+                `無法載入影片「${video.name}」進行合併`,
+                `載入影片「${video.name}」逾時`
+              );
+              attachAndLoadVideo(recVideo, {
+                url: video.objectUrl,
+                mime: inferVideoMime(video.file),
+                useSourceTag: IS_IOS,
+              });
+              triggerInitialLoad();
+              await readyPromise;
+            await seekVideo(recVideo, start, 6000);
+            recVideo.playbackRate = decodeRate;
 
-            const step = (_now, metadata) => {
-              if (done) return;
-              if (encErr) {
-                finish();
-                return;
-              }
-              const mt =
-                metadata && typeof metadata.mediaTime === 'number'
-                  ? metadata.mediaTime
-                  : recVideo.currentTime;
+            await new Promise((resolve, reject) => {
+              let done = false;
+              let rvfcId = null;
+              let rafId = null;
+              let safetyTimer = null;
 
-              if (mt >= start - 0.02 && (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec)) {
-                if (mt <= end + 0.008) {
-                  encodeFrame(mt);
+              const finish = () => {
+                if (done) return;
+                done = true;
+                if (rvfcId !== null && typeof recVideo.cancelVideoFrameCallback === 'function') {
+                  recVideo.cancelVideoFrameCallback(rvfcId);
                 }
-              }
+                if (rafId !== null) cancelAnimationFrame(rafId);
+                if (safetyTimer !== null) clearTimeout(safetyTimer);
+                recVideo.pause();
+                resolve();
+              };
 
-              if (mt >= end - 0.004 || recVideo.ended) {
-                finish();
-                return;
-              }
+              const step = (_now, metadata) => {
+                if (done) return;
+                if (encErr) {
+                  finish();
+                  return;
+                }
+                const mt =
+                  metadata && typeof metadata.mediaTime === 'number'
+                    ? metadata.mediaTime
+                    : recVideo.currentTime;
 
-              if (typeof recVideo.requestVideoFrameCallback === 'function') {
-                rvfcId = recVideo.requestVideoFrameCallback(step);
-              } else {
-                rafId = requestAnimationFrame(() => step(performance.now(), null));
-              }
-            };
+                if (mt >= start - 0.02 && (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec)) {
+                  if (mt <= end + 0.008) {
+                    encodeFrame(mt);
+                  }
+                }
 
-            recVideo.addEventListener('ended', finish, { once: true });
-            const maxWallMs = Math.ceil((sourceDuration / decodeRate + 5.0) * 1000);
-            safetyTimer = setTimeout(finish, maxWallMs);
+                if (mt >= end - 0.004 || recVideo.ended) {
+                  finish();
+                  return;
+                }
 
-            recVideo
-              .play()
-              .then(() => {
                 if (typeof recVideo.requestVideoFrameCallback === 'function') {
                   rvfcId = recVideo.requestVideoFrameCallback(step);
                 } else {
                   rafId = requestAnimationFrame(() => step(performance.now(), null));
                 }
-              })
-              .catch((err) => {
-                done = true;
-                clearTimeout(safetyTimer);
-                reject(err);
-              });
-          });
+              };
+
+              recVideo.addEventListener('ended', finish, { once: true });
+              const maxWallMs = Math.ceil((sourceDuration / decodeRate + 5.0) * 1000);
+              safetyTimer = setTimeout(finish, maxWallMs);
+
+              recVideo
+                .play()
+                .then(() => {
+                  if (typeof recVideo.requestVideoFrameCallback === 'function') {
+                    rvfcId = recVideo.requestVideoFrameCallback(step);
+                  } else {
+                    rafId = requestAnimationFrame(() => step(performance.now(), null));
+                  }
+                })
+                .catch((err) => {
+                  done = true;
+                  clearTimeout(safetyTimer);
+                  reject(err);
+                });
+            });
+          } catch (htmlClipErr) {
+            if (clipFrameCount < 2) {
+              htmlClipFailed = true;
+              console.warn('[Combined WebCodecs HTML5 decode failed, trying VideoDecoder]', htmlClipErr);
+            } else {
+              throw htmlClipErr;
+            }
+          }
+          }
+
+          if (htmlClipFailed || clipFrameCount < 2) {
+            const arrBuf = await video.file.arrayBuffer();
+            const u8 = new Uint8Array(arrBuf);
+            const wcTrack = parseMp4VideoTrackForWebCodecs(u8);
+            if (!wcTrack) throw new Error(`無法以 WebCodecs 解碼「${video.name}」`);
+            const rangeIndices = collectSampleIndicesForRange(wcTrack.samples, start, end);
+            await decodeSamplesWithWebCodecs(u8, wcTrack, rangeIndices, (frame) => {
+              const mt = frame.timestamp / 1000000;
+              if (mt >= start - 0.02 && mt <= end + 0.008) {
+                if (lastMediaTime < 0 || mt - lastMediaTime >= minSourceGapSec) {
+                  encodeSourceFrame(frame, mt, wcTrack.rotation);
+                }
+              }
+            });
+          }
         } finally {
           destroyHiddenVideoEl(recVideo);
         }
@@ -4168,6 +4851,8 @@
   function applyPlatformAdaptations() {
     el.qualitySelect.value = state.quality;
     if (!IS_MOBILE) return;
+
+    if (el.playerVideo) el.playerVideo.controls = true;
 
     if (el.pickFolderBtn) el.pickFolderBtn.classList.add('is-hidden');
     if (el.pickFolderQueueBtn) el.pickFolderQueueBtn.classList.add('is-hidden');
@@ -5973,19 +6658,25 @@
 
     el.pickFilesBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      unlockIosVideoPool();
       el.fileInput.click();
     });
 
     el.loadDemoVideosBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      unlockIosVideoPool();
       loadDemoVideos();
     });
 
     el.loadDemoQueueBtn.addEventListener('click', () => {
+      unlockIosVideoPool();
       loadDemoVideos();
     });
 
-    el.addMoreBtn.addEventListener('click', () => el.fileInput.click());
+    el.addMoreBtn.addEventListener('click', () => {
+      unlockIosVideoPool();
+      el.fileInput.click();
+    });
 
     el.folderFallbackInput.addEventListener('change', (e) => {
       if (e.target.files?.length) {
@@ -6000,6 +6691,7 @@
 
     el.dropzone.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
+      unlockIosVideoPool();
       el.fileInput.click();
     });
 
