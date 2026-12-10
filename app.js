@@ -50,6 +50,7 @@
     outputParentHandle: null,
     previewMode: 'original',
     loopHighlight: true,
+    playAllMode: false,
     isBusy: false,
     combinedExportResult: null,
     exportingProgress: new Map(),
@@ -5178,6 +5179,9 @@
     syncMuteAllCheckbox();
 
     el.batchExportBtn.disabled = total === 0 || state.isBusy;
+    if (el.playAllHighlightsBtn) {
+      el.playAllHighlightsBtn.disabled = total === 0;
+    }
     el.batchExportBtn.textContent =
       total > 0 ? `分別輸出各支短片 (${total} 支)` : '分別輸出各支短片';
 
@@ -5531,21 +5535,25 @@
 
   function updatePlayButtonState() {
     const paused = el.playerVideo.paused;
+    const isPlayingAll = !paused && state.playAllMode;
     const isPlayingHighlight =
-      !paused && (state.previewMode === 'exported' || state.loopHighlight);
+      !paused && !state.playAllMode && (state.previewMode === 'exported' || state.loopHighlight);
     const isPlayingFull =
-      !paused && state.previewMode === 'original' && !state.loopHighlight;
+      !paused && !state.playAllMode && state.previewMode === 'original' && !state.loopHighlight;
 
     el.playHighlightBtn.textContent = isPlayingHighlight
       ? state.previewMode === 'exported'
-        ? '暫停輸出'
-        : '暫停精華'
+        ? '❚❚ 輸出'
+        : '❚❚ 精華'
       : state.previewMode === 'exported'
-        ? '播放輸出'
-        : '播放精華';
+        ? '▶ 輸出'
+        : '▶ 精華';
 
     if (el.playFullBtn) {
-      el.playFullBtn.textContent = isPlayingFull ? '暫停原片' : '播放原片';
+      el.playFullBtn.textContent = isPlayingFull ? '❚❚ 原片' : '▶ 原片';
+    }
+    if (el.playAllHighlightsBtn) {
+      el.playAllHighlightsBtn.textContent = isPlayingAll ? '❚❚ 全部' : '▶ 全部精華';
     }
   }
 
@@ -6474,7 +6482,10 @@
     if (!video) return;
 
     const isPlayingHighlight =
-      !el.playerVideo.paused && (state.previewMode === 'exported' || state.loopHighlight);
+      !el.playerVideo.paused &&
+      !state.playAllMode &&
+      (state.previewMode === 'exported' || state.loopHighlight);
+    state.playAllMode = false;
     if (isPlayingHighlight) {
       el.playerVideo.pause();
       updatePlayButtonState();
@@ -6498,7 +6509,11 @@
     if (!video) return;
 
     const isPlayingFull =
-      !el.playerVideo.paused && state.previewMode === 'original' && !state.loopHighlight;
+      !el.playerVideo.paused &&
+      !state.playAllMode &&
+      state.previewMode === 'original' &&
+      !state.loopHighlight;
+    state.playAllMode = false;
     if (isPlayingFull) {
       el.playerVideo.pause();
       updatePlayButtonState();
@@ -6515,6 +6530,50 @@
       el.playerVideo.currentTime = 0;
     }
     el.playerVideo.play().catch(() => {});
+    updatePlayButtonState();
+  }
+
+  function togglePlayAllHighlights() {
+    if (state.videos.length === 0) return;
+
+    if (state.playAllMode && !el.playerVideo.paused) {
+      state.playAllMode = false;
+      el.playerVideo.pause();
+      updatePlayButtonState();
+      return;
+    }
+
+    const first = state.videos[0];
+    state.playAllMode = true;
+    state.previewMode = 'original';
+    state.loopHighlight = true;
+
+    if (state.selectedId !== first.id) {
+      state.selectedId = first.id;
+      renderQueue();
+      renderStage(true);
+    } else {
+      el.playerVideo.playbackRate = first.speed || 1;
+      el.playerVideo.currentTime = first.selection.start;
+      el.playerVideo.play().catch(() => {});
+    }
+    updatePlayButtonState();
+  }
+
+  function advancePlayAllToNextClip() {
+    const idx = state.videos.findIndex((v) => v.id === state.selectedId);
+    if (idx < 0 || idx + 1 >= state.videos.length) {
+      state.playAllMode = false;
+      el.playerVideo.pause();
+      updatePlayButtonState();
+      return;
+    }
+    const nextVideo = state.videos[idx + 1];
+    state.selectedId = nextVideo.id;
+    state.previewMode = 'original';
+    state.loopHighlight = true;
+    renderQueue();
+    renderStage(true);
     updatePlayButtonState();
   }
 
@@ -6535,7 +6594,14 @@
       }
       if (state.previewMode === 'original' && state.loopHighlight) {
         const { start, end } = video.selection;
-        if (el.playerVideo.currentTime >= end - 0.03 || el.playerVideo.currentTime < start - 0.2) {
+        if (el.playerVideo.currentTime >= end - 0.03) {
+          if (state.playAllMode) {
+            state.rafId = null;
+            advancePlayAllToNextClip();
+            return;
+          }
+          el.playerVideo.currentTime = start;
+        } else if (el.playerVideo.currentTime < start - 0.2) {
           el.playerVideo.currentTime = start;
         }
       }
@@ -7067,6 +7133,9 @@
 
     el.playHighlightBtn.addEventListener('click', togglePlayHighlight);
     el.playFullBtn.addEventListener('click', playFullSource);
+    if (el.playAllHighlightsBtn) {
+      el.playAllHighlightsBtn.addEventListener('click', togglePlayAllHighlights);
+    }
 
     el.resetAutoBtn.addEventListener('click', () => {
       const video = getSelectedVideo();
@@ -7155,6 +7224,7 @@
 
       const row = e.target.closest('.queue-row');
       if (row) {
+        state.playAllMode = false;
         selectVideoById(row.dataset.id);
       }
     });
@@ -7195,6 +7265,12 @@
         if (state.previewMode === 'original' && state.loopHighlight) {
           el.playerVideo.currentTime = video.selection.start;
         }
+        if (state.playAllMode) {
+          el.playerVideo.play().catch(() => {
+            state.playAllMode = false;
+            updatePlayButtonState();
+          });
+        }
       }
       updatePlayheadVisual();
     });
@@ -7210,6 +7286,10 @@
     });
     el.playerVideo.addEventListener('ended', () => {
       stopPlayheadLoop();
+      if (state.playAllMode) {
+        advancePlayAllToNextClip();
+        return;
+      }
       updatePlayButtonState();
       updatePlayheadVisual();
     });
@@ -7305,6 +7385,7 @@
       'subtitlePreviewBox',
       'playHighlightBtn',
       'playFullBtn',
+      'playAllHighlightsBtn',
       'resetAutoBtn',
       'timecodeRange',
       'timecodeDuration',
