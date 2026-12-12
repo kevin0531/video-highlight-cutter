@@ -573,8 +573,57 @@
         min-width: 0;
       }
 
+      .stage-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .stage-current-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid rgba(245, 158, 11, 0.55);
+        color: var(--accent-hover);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.4;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .stage-current-badge::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--accent);
+        flex-shrink: 0;
+      }
+
+      .stage-current-badge.is-playing::before {
+        animation: currentDotPulse 1.4s ease-in-out infinite;
+      }
+
+      @keyframes currentDotPulse {
+        0%,
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.4;
+          transform: scale(0.75);
+        }
+      }
+
       .stage-filename {
         margin: 0;
+        min-width: 0;
         font-size: 17px;
         font-weight: 700;
         color: var(--text-primary);
@@ -1204,15 +1253,19 @@
       }
 
       .queue-row {
+        position: relative;
         background: var(--bg-surface);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-md);
-        padding: 10px;
+        padding: 10px 10px 10px 13px;
         display: flex;
         flex-direction: column;
         gap: 8px;
         cursor: pointer;
-        transition: border-color 150ms ease-out, background 150ms ease-out;
+        transition:
+          border-color 150ms ease-out,
+          background 150ms ease-out,
+          box-shadow 150ms ease-out;
       }
 
       .queue-row:hover {
@@ -1222,7 +1275,26 @@
 
       .queue-row.is-selected {
         border-color: var(--accent);
-        background: #222633;
+        background: linear-gradient(
+          90deg,
+          rgba(245, 158, 11, 0.2) 0%,
+          rgba(245, 158, 11, 0.08) 48%,
+          #1e2330 100%
+        );
+        box-shadow:
+          inset 4px 0 0 var(--accent),
+          0 0 0 1px rgba(245, 158, 11, 0.32),
+          0 6px 16px rgba(245, 158, 11, 0.12);
+      }
+
+      .queue-row.is-selected:hover {
+        border-color: var(--accent-hover);
+        background: linear-gradient(
+          90deg,
+          rgba(245, 158, 11, 0.24) 0%,
+          rgba(245, 158, 11, 0.11) 48%,
+          #222838 100%
+        );
       }
 
       .queue-row-top {
@@ -1231,14 +1303,51 @@
         gap: 10px;
       }
 
-      .queue-thumb {
+      .queue-thumb-wrap {
+        position: relative;
         width: 72px;
         height: 44px;
+        flex-shrink: 0;
+      }
+
+      .queue-thumb {
+        width: 100%;
+        height: 100%;
         border-radius: 5px;
         object-fit: cover;
         background: #090b0f;
         border: 1px solid var(--border-subtle);
-        flex-shrink: 0;
+        display: block;
+        transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+      }
+
+      .queue-row.is-selected .queue-thumb {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+      }
+
+      .queue-thumb-index {
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        min-width: 17px;
+        height: 17px;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: rgba(14, 16, 20, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: var(--text-primary);
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 15px;
+        text-align: center;
+        pointer-events: none;
+      }
+
+      .queue-row.is-selected .queue-thumb-index {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-text);
       }
 
       .queue-row-info {
@@ -1246,13 +1355,55 @@
         flex: 1 1 auto;
       }
 
+      .queue-row-name-line {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .queue-current-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1.45;
+        background: var(--accent);
+        color: var(--accent-text);
+        white-space: nowrap;
+        flex-shrink: 0;
+        letter-spacing: 0.02em;
+      }
+
+      .queue-current-pill::before {
+        content: '';
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: currentColor;
+        flex-shrink: 0;
+      }
+
+      .queue-row.is-selected.is-playing .queue-current-pill::before {
+        animation: currentDotPulse 1.4s ease-in-out infinite;
+      }
+
       .queue-row-name {
+        min-width: 0;
         font-size: 13px;
         font-weight: 600;
         color: var(--text-primary);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+
+      .queue-row.is-selected .queue-row-name {
+        color: #fffbeb;
+        font-weight: 700;
       }
 
       .queue-row-sub {
@@ -1265,6 +1416,10 @@
         gap: 5px;
       }
 
+      .queue-row.is-selected .queue-row-sub {
+        color: #cfd7e6;
+      }
+
       .queue-row-bottom {
         display: flex;
         flex-wrap: wrap;
@@ -1273,6 +1428,10 @@
         gap: 8px;
         padding-top: 6px;
         border-top: 1px solid rgba(56, 64, 86, 0.45);
+      }
+
+      .queue-row.is-selected .queue-row-bottom {
+        border-top-color: rgba(245, 158, 11, 0.28);
       }
 
       .row-sec-control {
@@ -1811,6 +1970,15 @@
           font-size: 11px;
         }
 
+        body.has-videos .stage-title-row {
+          gap: 6px;
+        }
+
+        body.has-videos .stage-current-badge {
+          padding: 1px 7px;
+          font-size: 10.5px;
+        }
+
         body.has-videos .stage-filename {
           font-size: 13px;
         }
@@ -2153,7 +2321,10 @@
             <div class="stage-preview-fixed">
             <div class="stage-header">
               <div class="stage-title-block">
-                <h2 id="activeVideoName" class="stage-filename"></h2>
+                <div class="stage-title-row">
+                  <span id="activeVideoBadge" class="stage-current-badge tabular">當前 1 / 1</span>
+                  <h2 id="activeVideoName" class="stage-filename"></h2>
+                </div>
                 <p id="activeVideoMeta" class="stage-meta tabular"></p>
               </div>
               <div id="previewModeGroup" class="segmented is-hidden" role="group" aria-label="播放器檢視模式">
@@ -2560,6 +2731,6 @@
       </main>
     </div>
 
-    <script src="./app.js?v=20261210a" defer></script>
+    <script src="./app.js?v=20261212a" defer></script>
   </body>
 </html>

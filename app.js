@@ -5207,8 +5207,50 @@
     return span;
   }
 
+  function updateActiveVideoBadge() {
+    if (!el.activeVideoBadge) return;
+    const total = state.videos.length;
+    const idx = state.videos.findIndex((v) => v.id === state.selectedId);
+    if (total === 0 || idx < 0) {
+      el.activeVideoBadge.textContent = '';
+      el.activeVideoBadge.classList.remove('is-playing');
+      return;
+    }
+    el.activeVideoBadge.textContent = `當前 ${idx + 1} / ${total}`;
+    el.activeVideoBadge.classList.toggle('is-playing', !el.playerVideo.paused);
+  }
+
+  function scrollSelectedQueueRowIntoView() {
+    const selectedRow = el.queueList?.querySelector('.queue-row.is-selected');
+    if (!selectedRow) return;
+    const scrollBody = el.queueList.closest('.queue-scroll-body');
+    const candidates = [el.queueList, scrollBody].filter(Boolean);
+    const container = candidates.find((node) => {
+      if (node.clientHeight <= 0) return false;
+      const overflowY = getComputedStyle(node).overflowY;
+      return (overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 2;
+    });
+    if (!container) return;
+
+    const cRect = container.getBoundingClientRect();
+    const rRect = selectedRow.getBoundingClientRect();
+    const pad = 8;
+    if (rRect.top < cRect.top + pad) {
+      container.scrollTo({
+        top: Math.max(0, container.scrollTop - (cRect.top + pad - rRect.top)),
+        behavior: 'smooth',
+      });
+    } else if (rRect.bottom > cRect.bottom - pad) {
+      container.scrollTo({
+        top: container.scrollTop + (rRect.bottom - (cRect.bottom - pad)),
+        behavior: 'smooth',
+      });
+    }
+  }
+
   function renderQueue() {
     updateTopBarState();
+    updateActiveVideoBadge();
 
     if (state.videos.length === 0) {
       el.queueEmptyHint.classList.remove('is-hidden');
@@ -5217,13 +5259,16 @@
     }
     el.queueEmptyHint.classList.add('is-hidden');
 
+    const isPlaying = !el.playerVideo.paused;
     const frag = document.createDocumentFragment();
-    for (const video of state.videos) {
+    for (let idx = 0; idx < state.videos.length; idx++) {
+      const video = state.videos[idx];
+      const isSelected = video.id === state.selectedId;
       const li = document.createElement('li');
-      li.className = `queue-row${video.id === state.selectedId ? ' is-selected' : ''}`;
+      li.className = `queue-row${isSelected ? ' is-selected' : ''}${isSelected && isPlaying ? ' is-playing' : ''}`;
       li.dataset.id = video.id;
       li.setAttribute('role', 'option');
-      li.setAttribute('aria-selected', String(video.id === state.selectedId));
+      li.setAttribute('aria-selected', String(isSelected));
 
       const exportPct = state.exportingProgress.get(video.id);
       const isExporting = exportPct !== undefined;
@@ -5253,22 +5298,42 @@
       const rowTop = document.createElement('div');
       rowTop.className = 'queue-row-top';
 
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'queue-thumb-wrap';
+
       const thumb = document.createElement('img');
       thumb.className = 'queue-thumb';
       if (typeof video.posterUrl === 'string' && video.posterUrl.startsWith('data:image/')) {
         thumb.src = video.posterUrl;
       }
       thumb.alt = `${video.name} 縮圖`;
-      rowTop.appendChild(thumb);
+      thumbWrap.appendChild(thumb);
+
+      const thumbIndex = document.createElement('span');
+      thumbIndex.className = 'queue-thumb-index tabular';
+      thumbIndex.textContent = String(idx + 1);
+      thumbWrap.appendChild(thumbIndex);
+
+      rowTop.appendChild(thumbWrap);
 
       const rowInfo = document.createElement('div');
       rowInfo.className = 'queue-row-info';
+
+      const rowNameLine = document.createElement('div');
+      rowNameLine.className = 'queue-row-name-line';
+      if (isSelected) {
+        const curPill = document.createElement('span');
+        curPill.className = 'queue-current-pill';
+        curPill.textContent = '當前';
+        rowNameLine.appendChild(curPill);
+      }
 
       const rowName = document.createElement('div');
       rowName.className = 'queue-row-name';
       rowName.title = video.name;
       rowName.textContent = video.name;
-      rowInfo.appendChild(rowName);
+      rowNameLine.appendChild(rowName);
+      rowInfo.appendChild(rowNameLine);
 
       const rowSub = document.createElement('div');
       rowSub.className = 'queue-row-sub tabular';
@@ -5555,6 +5620,15 @@
     if (el.playAllHighlightsBtn) {
       el.playAllHighlightsBtn.textContent = isPlayingAll ? '❚❚ 全部' : '▶ 全部精華';
     }
+    if (el.activeVideoBadge) {
+      el.activeVideoBadge.classList.toggle('is-playing', !paused);
+    }
+    if (el.queueList) {
+      const selectedRow = el.queueList.querySelector('.queue-row.is-selected');
+      if (selectedRow) {
+        selectedRow.classList.toggle('is-playing', !paused);
+      }
+    }
   }
 
   function getRenderedVideoBox(video) {
@@ -5695,6 +5769,7 @@
     el.emptyState.classList.add('is-hidden');
     el.inspectorStage.classList.remove('is-hidden');
 
+    updateActiveVideoBadge();
     el.activeVideoName.textContent = video.name;
     const effOutFps = computeEffectiveOutputFps(video.meta.fps, video.speed || 1);
     const fpsLabel =
@@ -5807,6 +5882,7 @@
     state.previewMode = 'original';
     state.loopHighlight = true;
     renderQueue();
+    scrollSelectedQueueRowIntoView();
     renderStage(true);
   }
 
@@ -6551,6 +6627,7 @@
     if (state.selectedId !== first.id) {
       state.selectedId = first.id;
       renderQueue();
+      scrollSelectedQueueRowIntoView();
       renderStage(true);
     } else {
       el.playerVideo.playbackRate = first.speed || 1;
@@ -6573,6 +6650,7 @@
     state.previewMode = 'original';
     state.loopHighlight = true;
     renderQueue();
+    scrollSelectedQueueRowIntoView();
     renderStage(true);
     updatePlayButtonState();
   }
@@ -7374,6 +7452,7 @@
       'loadDemoVideosBtn',
       'loadDemoQueueBtn',
       'inspectorStage',
+      'activeVideoBadge',
       'activeVideoName',
       'activeVideoMeta',
       'previewModeGroup',
