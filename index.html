@@ -1616,6 +1616,18 @@
         white-space: nowrap;
       }
 
+      .site-credit {
+        flex: 0 0 auto;
+        text-align: center;
+        padding: 8px 16px max(10px, env(safe-area-inset-bottom, 0px));
+        font-size: 11px;
+        letter-spacing: 0.03em;
+        color: var(--text-muted);
+        opacity: 0.6;
+        background: var(--bg-canvas);
+        border-top: 1px solid rgba(39, 45, 61, 0.45);
+      }
+
       @media (max-width: 1120px) {
         .workspace {
           grid-template-columns: 1fr;
@@ -2135,7 +2147,18 @@
           order: 6;
           flex: 0 0 auto;
           display: flex;
-          padding: 10px 12px max(12px, env(safe-area-inset-bottom, 0px));
+          padding: 10px 12px;
+        }
+
+        body.has-videos .site-credit {
+          display: none;
+        }
+
+        body.has-videos[data-mobile-tab='export'] .site-credit {
+          display: block;
+          order: 7;
+          padding: 6px 12px max(8px, env(safe-area-inset-bottom, 0px));
+          background: var(--bg-panel);
         }
 
         body.has-videos .timeline-track {
@@ -2729,6 +2752,8 @@
           </div>
         </aside>
       </main>
+
+      <footer class="site-credit">Vibe coded by 小凱 (2026)</footer>
     </div>
 
     <script src="./app.js?v=20261212a" defer></script>
